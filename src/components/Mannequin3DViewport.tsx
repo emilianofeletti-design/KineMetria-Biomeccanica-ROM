@@ -10,6 +10,7 @@ import {
   loadAnatomyAtlasCache,
   updateAnatomyAtlasRig,
 } from '../biomechanics/anatomyAtlas3d';
+import { getBenchChestAnchor } from '../biomechanics/kinematics';
 import { MuscleInfo } from '../biomechanics/muscles';
 import { sampleTrajectory3D, solvePose3D } from '../biomechanics/pose3d';
 import { Anthropometrics, ExerciseId, ExerciseSettings } from '../biomechanics/types';
@@ -106,7 +107,7 @@ function getCameraPresetVectors(
       : exerciseId === 'ohp'
       ? 1.24
       : exerciseId === 'bench'
-      ? 0.68
+      ? 0.72
       : 0.88;
   const targetX = exerciseId === 'bench' ? -0.16 : 0.0;
   const dist =
@@ -115,7 +116,7 @@ function getCameraPresetVectors(
       : exerciseId === 'ohp'
       ? 3.95
       : exerciseId === 'bench'
-      ? 2.48
+      ? 2.68
       : 3.15;
 
   switch (preset) {
@@ -792,12 +793,12 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         const boardCm = s.settings.benchBoardCm || 0;
         benchBoard.visible = boardCm > 0;
         if (boardCm > 0) {
-          const archCm =
-            s.settings.benchArch === 'flat' ? 0 : s.settings.benchArch === 'moderate' ? 3.5 : 7.0;
+          const anchor = getBenchChestAnchor(s.anthro, s.settings);
           const boardH = boardCm * 0.01;
-          const chestTopM = (44 + s.anthro.chestDepthCm + archCm) * 0.01;
-          benchBoard.scale.set(0.18, boardH, 0.24);
-          benchBoard.position.set(pose.barCenter.x, chestTopM + boardH / 2, 0);
+          const chestTopM = anchor.chestSurfaceYCm * 0.01;
+          benchBoard.scale.set(0.13, boardH, 0.25);
+          // Statically anchored on the athlete's lower sternum/chest (NEVER moves with the barbell!)
+          benchBoard.position.set(anchor.touchXCm * 0.01, chestTopM + boardH / 2, 0);
         }
       }
 

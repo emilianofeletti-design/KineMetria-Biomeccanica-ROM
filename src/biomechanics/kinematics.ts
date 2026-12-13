@@ -321,6 +321,41 @@ function segmentAnteriorSurfaceX(
 }
 
 /**
+ * Computes the minimum collision-free sagittal hip angle (femur-to-spine centerline, degrees)
+ * so the anterior abdomen/ribcage NEVER penetrates the anterior thighs in 3D.
+ * Accounts for lateral thigh abduction (stance width + foot external rotation vs torso width),
+ * knee valgus collapse, chest/abdomen depth, and thigh muscle thickness calibrated to BodyParts3D.
+ */
+function computeMinHipClearanceDeg(
+  anthro: Anthropometrics,
+  stanceWidthCm: number,
+  footAngleDeg: number,
+  isValgus: boolean,
+  isDeadlift = false
+): number {
+  const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
+  const shoulderScaleZ = clamp(anthro.shoulderWidthCm / 38.5, 0.85, 1.35);
+  const massScale = clamp(Math.pow(Math.max(45, anthro.bodyWeightKg) / 72, 0.28), 0.88, 1.22);
+
+  const hipHalfCm = Math.max(10.5, anthro.shoulderWidthCm * 0.34);
+  const torsoHalfZ = 14.5 * shoulderScaleZ;
+  const thighRadiusZ = 7.8 * massScale;
+
+  let kneeHalfZ = Math.max(9.5, stanceWidthCm / 2 + clamp(footAngleDeg, -15, 45) * 0.28);
+  if (isValgus) kneeHalfZ *= 0.72;
+
+  const thighMidZ = lerp(hipHalfCm, kneeHalfZ, 0.62);
+  const thighInnerEdgeZ = thighMidZ - thighRadiusZ;
+  const lateralOverlap = clamp((torsoHalfZ - thighInnerEdgeZ) / (thighRadiusZ * 1.45), 0, 1);
+
+  const tissueScale = clamp(0.54 + 0.29 * chestScaleX + 0.17 * massScale, 0.9, 1.2);
+  const baseMinDeg = isDeadlift
+    ? lerp(42, 55, lateralOverlap)
+    : lerp(46, 62, lateralOverlap);
+  return baseMinDeg * tissueScale;
+}
+
+/**
  * Multi-segment sagittal Center of Mass (X, Y in cm) using Winter (2009) anthropometric mass fractions.
  */
 function computeBodyCoM(joints: {
@@ -472,9 +507,9 @@ function solveSquatFrame(
   const fault = settings.technicalFault;
 
   const ankleHeight = 8 + heelLiftCm * 0.65; // malleolus height above floor + shoe heel lift
-  const ankle: Point2D = { x: -2, y: ankleHeight };
-  const footHeel: Point2D = { x: -7, y: heelLiftCm };
-  const footToe: Point2D = { x: 14, y: 0 };
+  const ankle: Point2D = { x: -4.8, y: ankleHeight };
+  const footHeel: Point2D = { x: -9.5, y: heelLiftCm };
+  const footToe: Point2D = { x: 14.0, y: 0 };
 
   // 3D Stance Width & Foot Extra/Intra-Rotation biomechanics:
   // Widening stance & externally rotating feet abducts femurs laterally -> shortens sagittal femur projection,
@@ -493,13 +528,12 @@ function solveSquatFrame(
   const effTibia = anthro.tibiaCm * lerp(1.0, tibiaSagScale, 0.25 + 0.75 * depthFactor);
 
   // Max knee forward travel constrained by ankle mobility + heel wedge + foot rotation
-  // Toe-in restricts functional dorsiflexion slightly; moderate toe-out (+15..35°) opens knee tracking cleanly
   const footMobBonusDeg = footAngleDeg < 0 ? footAngleDeg * 0.45 : Math.min(3.5, footAngleDeg * 0.08);
   const wideStanceShinFactor = clamp(1 - Math.max(0, stanceWidthCm - 46) * 0.0055, 0.72, 1.04);
   const effectiveAnkleDeg = clamp(settings.ankleMobilityDeg + heelLiftCm * 4.2 + footMobBonusDeg, 12, 48);
   const maxDorsiflexionRad = effectiveAnkleDeg * DEG_TO_RAD;
   const maxShinAngleFromVertical = clamp(maxDorsiflexionRad, 0.22, 0.84) * wideStanceShinFactor;
-  const shinAngleStart = 0.06;
+  const shinAngleStart = 0.075;
   const shinAnglePeak =
     settings.squatBarPos === 'high'
       ? maxShinAngleFromVertical * (settings.squatDepth === 'deep' ? 1.0 : 0.88)
@@ -515,33 +549,80 @@ function solveSquatFrame(
   // Femur angle from horizontal at peak depth
   const peakFemurAngleAboveHorizDeg =
     settings.squatDepth === 'half' ? 26 : settings.squatDepth === 'parallel' ? 2 : -14;
-  const startFemurAngleDeg = 85;
-  const femurAngleDeg = lerp(startFemurAngleDeg, peakFemurAngleAboveHorizDeg, depthFactor);
-  const femurAngleRad = femurAngleDeg * DEG_TO_RAD;
+  const startFemurAngleDeg = 94.5;
+  const nominalFemurAngleDeg = lerp(startFemurAngleDeg, peakFemurAngleAboveHorizDeg, depthFactor);
 
   // Butt-wink slightly tucks the pelvis posteriorly/inferiorly at deep bottom
   const buttWinkFactor = fault === 'butt_wink' ? smoothstep(0.42, 1.0, depthFactor) : 0;
-  const hip: Point2D = {
-    x: knee.x - effFemur * Math.cos(femurAngleRad) - buttWinkFactor * 3.2,
-    y: knee.y + effFemur * Math.sin(femurAngleRad) - buttWinkFactor * 1.4,
-  };
 
-  // Balance constraint: Barbell X stays over midfoot (x ≈ 0)
-  const barTorsoRatio = settings.squatBarPos === 'high' ? 0.95 : 0.87;
+  // Calibrated BodyParts3D posterior shelf offsets so barbell sits tangentially ON the traps / rear delts
+  // (NEVER piercing shoulders or trapezius) and EXACT trigonometric midfoot balance equation:
+  //   barX = hip.x + effectiveTorso * sin(theta) - barBackOffset * cos(theta) = targetBarX
+  const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
+  const barTorsoRatio = settings.squatBarPos === 'high' ? 0.96 : 0.84;
   const effectiveTorso = anthro.torsoCm * barTorsoRatio;
-  // Intra-rotation or knee valgus introduces a slight anterior weight shift
+  const barBackOffset =
+    (settings.squatBarPos === 'high' ? 9.6 : 10.8) * chestScaleX + BAR_RADIUS_CM;
+  const barArmR = Math.hypot(effectiveTorso, barBackOffset);
+  const barArmPhi = Math.atan2(barBackOffset, effectiveTorso);
+
   const faultBarShiftX = fault === 'knee_valgus' ? 2.4 * depthFactor : 0;
   const targetBarX = faultBarShiftX;
 
-  const neededHorizontalReach = clamp(targetBarX - hip.x, 0, effectiveTorso * 0.92);
-  const torsoLeanRad = Math.asin(clamp(neededHorizontalReach / effectiveTorso, 0, 0.92));
-
-  const shoulder: Point2D = {
-    x: hip.x + anthro.torsoCm * Math.sin(torsoLeanRad),
-    y: hip.y + anthro.torsoCm * Math.cos(torsoLeanRad),
+  const solveHipAndTorso = (fDeg: number) => {
+    const fRad = fDeg * DEG_TO_RAD;
+    const h: Point2D = {
+      x: knee.x - effFemur * Math.cos(fRad) - buttWinkFactor * 3.2,
+      y: knee.y + effFemur * Math.sin(fRad) - buttWinkFactor * 1.4,
+    };
+    const reachC = targetBarX - h.x;
+    const rawTheta = Math.asin(clamp(reachC / barArmR, -0.92, 0.92)) + barArmPhi;
+    const theta = clamp(rawTheta, 0.08, 1.24);
+    const sh: Point2D = {
+      x: h.x + anthro.torsoCm * Math.sin(theta),
+      y: h.y + anthro.torsoCm * Math.cos(theta),
+    };
+    return {
+      hip: h,
+      shoulder: sh,
+      torsoLeanRad: theta,
+      hipAngle: angleDegBetweenPoints(h, knee, sh),
+    };
   };
 
-  const barBackOffset = settings.squatBarPos === 'high' ? 5.8 : 7.6;
+  // Hard 3D Torso-vs-Thigh non-penetration constraint:
+  // If stance/rotation causes abdomen-to-thigh contact, smoothly raise femur angle to maintain real clearance
+  const minHipClearanceDeg = computeMinHipClearanceDeg(
+    anthro,
+    stanceWidthCm,
+    footAngleDeg,
+    fault === 'knee_valgus',
+    false
+  );
+  let solved = solveHipAndTorso(nominalFemurAngleDeg);
+  let thighTorsoClampDeg = 0;
+  if (depthFactor > 0.1 && solved.hipAngle < minHipClearanceDeg) {
+    let lo = nominalFemurAngleDeg;
+    let hi = Math.min(54, nominalFemurAngleDeg + 44);
+    let best = solveHipAndTorso(hi);
+    if (best.hipAngle >= minHipClearanceDeg) {
+      for (let iter = 0; iter < 10; iter++) {
+        const mid = 0.5 * (lo + hi);
+        const test = solveHipAndTorso(mid);
+        if (test.hipAngle >= minHipClearanceDeg) {
+          hi = mid;
+          best = test;
+        } else {
+          lo = mid;
+        }
+      }
+    }
+    thighTorsoClampDeg = hi - nominalFemurAngleDeg;
+    solved = best;
+  }
+
+  const { hip, shoulder, torsoLeanRad, hipAngle } = solved;
+
   const barPosition: Point2D = {
     x: hip.x + effectiveTorso * Math.sin(torsoLeanRad) - barBackOffset * Math.cos(torsoLeanRad),
     y: hip.y + effectiveTorso * Math.cos(torsoLeanRad) + barBackOffset * Math.sin(torsoLeanRad),
@@ -555,20 +636,20 @@ function solveSquatFrame(
   const gripWidthCm = getEffectiveGripWidthCm('squat', anthro, settings);
   const gripLateral = Math.max(0, gripWidthCm / 2 - anthro.shoulderWidthCm / 2);
   const wrist: Point2D = {
-    x: barPosition.x + 1,
-    y: barPosition.y - 1,
+    x: barPosition.x,
+    y: barPosition.y,
   };
-  const armNormalAngle = torsoLeanRad + (settings.squatBarPos === 'high' ? 0.22 : 0.35);
   const projHumerus = Math.sqrt(
-    Math.max(120, (anthro.upperArmCm * 0.86) ** 2 - (gripLateral * 0.55) ** 2)
+    Math.max(110, (anthro.upperArmCm * 0.94) ** 2 - (gripLateral * 0.62) ** 2)
   );
-  const elbow: Point2D = {
-    x: shoulder.x - projHumerus * Math.sin(armNormalAngle),
-    y: shoulder.y - projHumerus * Math.cos(armNormalAngle),
-  };
+  const projForearm = Math.sqrt(
+    Math.max(90, (anthro.forearmCm * 0.94) ** 2 - (gripLateral * 0.35) ** 2)
+  );
+  const elbowCandA = solveTwoLinkIK(shoulder, wrist, projHumerus, projForearm, 1);
+  const elbowCandB = solveTwoLinkIK(shoulder, wrist, projHumerus, projForearm, -1);
+  const elbow: Point2D = elbowCandA.y <= elbowCandB.y ? elbowCandA : elbowCandB;
 
   const kneeAngle = angleDegBetweenPoints(knee, ankle, hip);
-  const hipAngle = angleDegBetweenPoints(hip, knee, shoulder);
   const shinFloorRef: Point2D = { x: ankle.x + 15, y: ankle.y };
   const ankleAngle = 90 - angleDegBetweenPoints(ankle, knee, shinFloorRef);
   const torsoLeanDeg = torsoLeanRad * RAD_TO_DEG;
@@ -650,6 +731,14 @@ function solveSquatFrame(
       stressDeltaLabel: 'Conflitto Anca +24%',
       note: 'Punte intraruotate limitano l’apertura dell’anca e aumentano la torsione sul ginocchio.',
     };
+  } else if (thighTorsoClampDeg > 2.5) {
+    jointStress = {
+      jointLabel: 'Anca (Contatto Coscia-Busto)',
+      faultLabel: 'Limite Meccanico di Profondità',
+      level: 'caution',
+      stressDeltaLabel: `Angolo Anca min ${Math.round(minHipClearanceDeg)}°`,
+      note: 'Con stance stretto o bassa extrarotazione il busto incontra le cosce: allarga i piedi o apri le punte per scendere più in buca.',
+    };
   }
 
   const phaseLabel =
@@ -697,13 +786,162 @@ function solveSquatFrame(
   };
 }
 
+export interface BenchChestAnchor {
+  benchHeightCm: number;
+  shoulderXCm: number;
+  shoulderYCm: number;
+  hipXCm: number;
+  hipYCm: number;
+  touchXCm: number;
+  chestSurfaceYCm: number;
+  spineArchCm: number;
+}
+
 /**
- * 2D Sagittal/3D-Projected Bench Press Solver
- * Athlete lies supine on bench: head on right (+X), hips on left (-X), legs extending left and feet planted on floor.
- * Biomechanical constraint ("Avambraccio in spinta"):
- * The wrist remains strictly stacked on the vertical line of the elbow (`elbow.x === wrist.x`) throughout
- * the entire press so the forearm is perpendicular to the floor and directly under the barbell without moment arm!
- * The humerus rotates in 3D (sagittal flexion + frontal abduction for grip width) to connect shoulder to elbow.
+ * Single source of truth for supine Bench Press anatomy, thoracic arch deformation,
+ * lower-sternum touch coordinate, and exact anterior pectoralis surface height
+ * (calibrated to BodyParts3D thorax/pectoralis-major mesh).
+ * Used identically by the bar contact solver, 3D static bench board, and 2D SVG overlay.
+ */
+export function getBenchChestAnchor(
+  anthro: Anthropometrics,
+  settings: ExerciseSettings
+): BenchChestAnchor {
+  const benchHeightCm = 44;
+  const fault = settings.technicalFault;
+  const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
+  const massScale = clamp(Math.pow(Math.max(45, anthro.bodyWeightKg) / 72, 0.28), 0.88, 1.22);
+
+  // Scapulae retracted cleanly onto bench pad; glutes anchored on pad
+  const shoulderYCm = benchHeightCm + 8.6 * chestScaleX;
+  const hipYCm = benchHeightCm + 7.6 * massScale;
+  const shoulderXCm = -10;
+  const torsoSpan = anthro.torsoCm * (settings.benchArch === 'high' ? 0.92 : 0.97);
+  const hipXCm = shoulderXCm - torsoSpan;
+
+  // Real 3D thoracic arch elevation applied to BodyParts3D spine/thorax bones
+  const spineArchCm =
+    settings.benchArch === 'flat' ? 0 : settings.benchArch === 'moderate' ? 4.4 : 8.8;
+
+  const gripWidthCm = getEffectiveGripWidthCm('bench', anthro, settings);
+  const gripNorm = clamp((gripWidthCm - 42) / 38, 0, 1);
+
+  // Lower-sternum / inferior pectoralis touch point: narrower grip touches lower, wide grip higher
+  const touchOffsetFromShoulder = clamp(
+    lerp(16.2, 10.6, gripNorm) -
+      (settings.benchArch === 'high' ? 1.5 : 0) -
+      (fault === 'elbow_flare_90' ? 4.8 : 0) +
+      (fault === 'wrist_collapse' ? 4.0 : 0),
+    6.5,
+    20.0
+  );
+  const touchXCm = shoulderXCm - touchOffsetFromShoulder;
+
+  // Exact bone-centerline height at touchXCm matching anatomyAtlas3d.ts THORAX interpolation (t in [0.60, 1.0])
+  const tTouch = clamp((touchXCm - hipXCm) / Math.max(10, shoulderXCm - hipXCm), 0.55, 0.92);
+  const thoraxU = clamp((tTouch - 0.6) / 0.4, 0, 1);
+  const spineCenterYAtTouch =
+    lerp(hipYCm, shoulderYCm, tTouch) + (1 - thoraxU) * spineArchCm;
+
+  // Anterior pectoralis major surface height right on the sternal/lower-pec touch line
+  const chestSurfaceYCm = spineCenterYAtTouch + 12.6 * chestScaleX;
+
+  return {
+    benchHeightCm,
+    shoulderXCm,
+    shoulderYCm,
+    hipXCm,
+    hipYCm,
+    touchXCm,
+    chestSurfaceYCm,
+    spineArchCm,
+  };
+}
+
+/**
+ * Exact 3D rigid two-link arm IK for supine Bench Press (Shoulder -> Elbow -> Bar Grip Point).
+ * Guarantees exact humerus length (upperArmCm) and forearm-to-palm length (forearmCm + 3.0 cm)
+ * while aligning the elbow naturally below the bar with realistic 40°-65° humeral tuck (or 80°+ flare fault).
+ */
+function solveBenchArm3D(
+  shoulderX: number,
+  shoulderY: number,
+  shoulderZ: number,
+  barX: number,
+  barY: number,
+  handZ: number,
+  upperArmCm: number,
+  forearmCm: number,
+  depthFactor: number,
+  fault: TechnicalFaultId
+): { x: number; y: number; z: number; elbowDeg: number } {
+  const L1 = upperArmCm;
+  const L2 = forearmCm + 3.0; // elbow olecranon -> mid-palm grip pocket around bar shaft
+
+  const dx = barX - shoulderX;
+  const dy = barY - shoulderY;
+  const dz = handZ - shoulderZ;
+  const rawDist = Math.hypot(dx, dy, dz);
+  const minD = Math.max(5, Math.abs(L1 - L2) + 0.5);
+  const maxD = L1 + L2 - 0.15;
+  const d = clamp(rawDist, minD, maxD);
+
+  const cosElbow = clamp((L1 * L1 + L2 * L2 - d * d) / (2 * L1 * L2), -1, 1);
+  const elbowDeg = Math.acos(cosElbow) * RAD_TO_DEG;
+
+  const a = (L1 * L1 + d * d - L2 * L2) / (2 * d);
+  const h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+  const invD = rawDist > 1e-4 ? 1 / rawDist : 1;
+  const ux = dx * invD;
+  const uy = dy * invD;
+  const uz = dz * invD;
+
+  const mx = shoulderX + a * ux;
+  const my = shoulderY + a * uy;
+  const mz = shoulderZ + a * uz;
+
+  // Ideal elbow target directly beneath the bar (vertical forearm stack), shifted for technical faults
+  const idealX =
+    fault === 'elbow_flare_90'
+      ? lerp(barX, shoulderX - 3.5, depthFactor)
+      : fault === 'wrist_collapse'
+      ? barX - 7.0 * depthFactor
+      : barX;
+  const idealY = barY - L2;
+  const idealZ =
+    fault === 'elbow_flare_90'
+      ? lerp(handZ, shoulderZ + L1 * 0.92, depthFactor)
+      : Math.max(shoulderZ + 3.5, handZ + 1.0);
+
+  let vx = idealX - mx;
+  let vy = idealY - my;
+  let vz = idealZ - mz;
+  const dot = vx * ux + vy * uy + vz * uz;
+  vx -= dot * ux;
+  vy -= dot * uy;
+  vz -= dot * uz;
+  const vLen = Math.hypot(vx, vy, vz);
+
+  if (vLen < 1e-4) {
+    return { x: mx, y: my - h, z: mz, elbowDeg };
+  }
+  const invV = h / vLen;
+  return {
+    x: mx + vx * invV,
+    y: my + vy * invV,
+    z: mz + vz * invV,
+    elbowDeg,
+  };
+}
+
+/**
+ * 3D-Consistent Supine Bench Press Solver with Authentic Powerlifting J-Curve Bar Path
+ * - Athlete lies supine on bench: head on right (+X), hips on left (-X), feet planted on floor.
+ * - Lockout (0% & 100%): barbell stacked vertically over the glenohumeral shoulder joint (barX === shoulder.x).
+ * - Touch point (50%): barbell rests directly ON the lower sternum / pectoralis major surface (or top of static board)
+ *   with zero floating gap, matching the live 3D thoracic arch deformation.
+ * - Eccentric (0% -> 50%): controlled diagonal descent from shoulders to lower sternum.
+ * - Concentric (50% -> 100%): classic powerlifting J-Curve pressing up-and-back over shoulders early off the chest.
  */
 function solveBenchFrame(
   anthro: Anthropometrics,
@@ -711,27 +949,17 @@ function solveBenchFrame(
   progress: number
 ): KinematicFrame {
   const depthFactor = cycleToDepth(progress);
-  const benchHeight = 44; // standard IPF bench pad surface height (cm)
   const fault = settings.technicalFault;
+  const anchor = getBenchChestAnchor(anthro, settings);
 
-  // Continuous grip width half-span directly from benchGripWidthCm (40 - 82 cm)
   const gripWidthCm = getEffectiveGripWidthCm('bench', anthro, settings);
   const handHalfSpan = gripWidthCm / 2;
   const shoulderHalfWidth = anthro.shoulderWidthCm / 2;
   const lateralDelta = Math.max(0, handHalfSpan - shoulderHalfWidth);
 
-  const archBonusCm =
-    settings.benchArch === 'flat' ? 0 : settings.benchArch === 'moderate' ? 3.5 : 7.0;
-
-  const shoulderY = benchHeight + 6;
-  const hipY = benchHeight + 5;
-
-  const shoulder: Point2D = { x: -10, y: shoulderY };
-  const hip: Point2D = {
-    x: shoulder.x - anthro.torsoCm * (settings.benchArch === 'high' ? 0.92 : 0.97),
-    y: hipY,
-  };
-  const head: Point2D = { x: shoulder.x + 15, y: benchHeight + 7 };
+  const shoulder: Point2D = { x: anchor.shoulderXCm, y: anchor.shoulderYCm };
+  const hip: Point2D = { x: anchor.hipXCm, y: anchor.hipYCm };
+  const head: Point2D = { x: shoulder.x + 15, y: anchor.benchHeightCm + 9.4 };
 
   // Lower body stance width gently alters sagittal femur projection on the floor
   const stanceWidthCm = clamp(settings.benchStanceWidthCm || 56, 32, 84);
@@ -745,43 +973,49 @@ function solveBenchFrame(
   const footHeel: Point2D = { x: ankle.x + 5, y: 0 };
   const footToe: Point2D = { x: ankle.x - 15, y: 0 };
 
-  // Sagittal humerus projection shrinks when grip widens or when elbows flare out to 90°
-  const flareLateralExtra = fault === 'elbow_flare_90' ? 9.5 * depthFactor : 0;
-  const effLat = Math.min(anthro.upperArmCm * 0.82, lateralDelta + flareLateralExtra);
-  const sagHumerusLen = Math.sqrt(
-    Math.max(100, anthro.upperArmCm * anthro.upperArmCm - effLat * effLat)
-  );
-
+  // Lockout height: full arm extension stacked vertically over shoulder joint
+  const totalArmReach = anthro.upperArmCm + (anthro.forearmCm + 3.0) - 0.8;
   const barLockoutY =
-    shoulderY +
-    Math.sqrt(Math.max(110, anthro.upperArmCm * anthro.upperArmCm - lateralDelta * lateralDelta)) +
-    anthro.forearmCm;
+    shoulder.y + Math.sqrt(Math.max(400, totalArmReach * totalArmReach - lateralDelta * lateralDelta));
 
+  // Exact chest contact height: bar shaft radius (1.5 cm) sits tangentially ON the chest surface (or static board)
   const boardCm = clamp(settings.benchBoardCm || 0, 0, 10);
-  const effectiveChestTouchHeight =
-    benchHeight + anthro.chestDepthCm + archBonusCm + boardCm + BAR_RADIUS_CM;
-  const barChestY = clamp(effectiveChestTouchHeight, shoulderY + 8, barLockoutY - 6);
-
-  const barY = lerp(barLockoutY, barChestY, depthFactor);
-
-  const elbowY = barY - anthro.forearmCm;
-  const dyShoulderToElbow = clamp(elbowY - shoulder.y, -sagHumerusLen + 1, sagHumerusLen);
-  const horizontalReachTowardHip = Math.sqrt(
-    Math.max(0, sagHumerusLen * sagHumerusLen - dyShoulderToElbow * dyShoulderToElbow)
+  const BAR_SHAFT_RADIUS_CM = 1.5;
+  const barChestY = clamp(
+    anchor.chestSurfaceYCm + boardCm + BAR_SHAFT_RADIUS_CM,
+    shoulder.y + 11,
+    barLockoutY - 6
   );
 
-  // Fault: elbow_flare_90 pushes touch point cranially (+X toward clavicle); wrist_collapse breaks vertical stack
-  const flareShiftX = fault === 'elbow_flare_90' ? 6.8 * depthFactor : 0;
-  const collapseBarShiftX = fault === 'wrist_collapse' ? 6.5 * depthFactor : 0;
+  // Authentic Powerlifting J-Curve trajectory:
+  // - Eccentric (0 -> 0.5): smooth diagonal descent from shoulder lockout to lower sternum touch point
+  // - Concentric (0.5 -> 1.0): presses UP & BACK over the shoulders early off the chest (true J-hook!)
+  const barY = lerp(barLockoutY, barChestY, depthFactor);
+  const isConcentric = progress > 0.5;
+  const xCurveFactor = isConcentric
+    ? Math.pow(depthFactor, 1.85) // rapid horizontal recovery back toward shoulders off the chest
+    : Math.pow(depthFactor, 0.88); // controlled diagonal descent down to lower sternum
 
-  const elbowX = shoulder.x - horizontalReachTowardHip + flareShiftX;
-  const barX = elbowX + collapseBarShiftX;
+  const barX = lerp(shoulder.x, anchor.touchXCm, xCurveFactor);
   const barPosition: Point2D = { x: barX, y: barY };
   const wrist: Point2D = { x: barX, y: barY };
-  const elbow: Point2D = { x: elbowX, y: elbowY };
 
-  const cosElbowSupplement = clamp((elbow.y - shoulder.y) / anthro.upperArmCm, -1, 1);
-  const elbowFlexDeg = 180 - Math.acos(cosElbowSupplement) * RAD_TO_DEG;
+  // Exact 3D rigid-length arm IK for realistic humeral tuck & forearm alignment
+  const elbow3D = solveBenchArm3D(
+    shoulder.x,
+    shoulder.y,
+    shoulderHalfWidth,
+    barX,
+    barY,
+    handHalfSpan,
+    anthro.upperArmCm,
+    anthro.forearmCm,
+    depthFactor,
+    fault
+  );
+  const elbow: Point2D = { x: elbow3D.x, y: elbow3D.y };
+
+  const elbowFlexDeg = elbow3D.elbowDeg;
   const shoulderFlexDeg = angleDegBetweenPoints(shoulder, hip, elbow);
 
   const angles: JointAngle[] = [
@@ -796,12 +1030,13 @@ function solveBenchFrame(
   const flareStressMult = fault === 'elbow_flare_90' ? 1 + 0.46 * depthFactor : 1;
   const stackStressMult = fault === 'wrist_collapse' ? 1 + 0.35 * depthFactor : 1;
 
+  const effLat = Math.max(0, elbow3D.z - shoulderHalfWidth);
   const shoulderMomentArmCm =
-    Math.hypot(Math.abs(shoulder.x - barPosition.x), effLat * 0.45) +
+    Math.hypot(Math.abs(shoulder.x - barPosition.x), effLat * 0.42) +
     (fault === 'elbow_flare_90' ? 4.2 * depthFactor : 0);
   const elbowMomentArmCm =
-    Math.abs(barPosition.x - elbow.x) * 0.85 +
-    (anthro.forearmCm * 0.22 + lateralDelta * 0.28) *
+    Math.abs(barPosition.x - elbow.x) * 0.82 +
+    (anthro.forearmCm * 0.2 + lateralDelta * 0.25) *
       Math.sin(clamp(180 - elbowFlexDeg, 0, 150) * DEG_TO_RAD);
 
   const torques: JointTorque[] = [
@@ -847,25 +1082,25 @@ function solveBenchFrame(
 
   const phaseLabel =
     progress < 0.08 || progress > 0.92
-      ? 'Lockout (Avambraccio Verticale in Spinta)'
+      ? 'Lockout (Bilanciere sopra le Spalle)'
       : progress < 0.45
       ? fault === 'wrist_collapse'
         ? 'Discesa · Avambraccio Fuori Asse'
-        : 'Fase Eccentrica (Polso Impilato sul Gomito)'
+        : 'Fase Eccentrica (Discesa allo Sterno)'
       : progress <= 0.55
       ? fault === 'elbow_flare_90'
-        ? 'Petto Alto · Gomiti Aperti a 90°'
+        ? 'Contatto Petto Alto · Gomiti 90°'
         : boardCm > 0
         ? `Fermo su Board ${boardCm} cm`
-        : 'Fermo al Petto (Avambraccio Perpendicolare)'
-      : 'Fase Concentrica (Spinta Verticale)';
+        : 'Fermo al Petto (Sterno Inferiore)'
+      : 'Fase Concentrica (Curva a J verso le Spalle)';
 
   return {
     progress,
     phaseLabel,
     barPosition,
     com,
-    lumbarCurveOffsetCm: settings.benchArch === 'high' ? -3.2 : 0,
+    lumbarCurveOffsetCm: -anchor.spineArchCm,
     jointStress,
     joints: {
       ankle,
@@ -962,42 +1197,16 @@ function solveDeadliftFrame(
   const setupShinAngle =
     fault === 'lumbar_rounding' ? baseSetupShin * 0.45 : baseSetupShin + toeInShinPenalty;
   const shinClearProgress = smoothstep(0.0, 0.44, liftFactor);
-  const shinAngle = lerp(setupShinAngle, -0.015, shinClearProgress);
-
-  const knee: Point2D = {
-    x: ankle.x + effTibia * Math.sin(shinAngle),
-    y: ankle.y + effTibia * Math.cos(shinAngle),
-  };
+  const nominalShinAngle = lerp(setupShinAngle, -0.015, shinClearProgress);
 
   // Anterior soft-tissue thicknesses (calibrated to BodyParts3D anatomical mesh)
   const ankleAntR = 4.4;
   const patellaAntR = 6.6;
   const thighUpperAntR = 8.8;
 
-  const computeLegFrontX = (hipPt: Point2D): number => {
-    const ys = [barY - 2.4, barY, barY + 2.4];
-    let maxX = -Infinity;
-    for (const qy of ys) {
-      const sX = segmentAnteriorSurfaceX(ankle, knee, ankleAntR, patellaAntR, qy);
-      const tX = segmentAnteriorSurfaceX(knee, hipPt, patellaAntR, thighUpperAntR, qy);
-      if (sX > maxX) maxX = sX;
-      if (tX > maxX) maxX = tX;
-    }
-    return maxX;
-  };
-
   // Fault: bar_drift pushes bar +8.5 cm forward away from the shins (never INTO the shins!)
   const driftExtraX = fault === 'bar_drift' ? 8.5 * (1 - smoothstep(0.0, 0.92, liftFactor)) : 0;
   const nominalBarX = lerp(3.8, 5.6, smoothstep(0.2, 0.95, liftFactor)) + driftExtraX;
-
-  const shinFrontAtBar = Math.max(
-    segmentAnteriorSurfaceX(ankle, knee, ankleAntR, patellaAntR, barY - 2.4),
-    segmentAnteriorSurfaceX(ankle, knee, ankleAntR, patellaAntR, barY),
-    segmentAnteriorSurfaceX(ankle, knee, ankleAntR, patellaAntR, barY + 2.4)
-  );
-  let barX = Number.isFinite(shinFrontAtBar)
-    ? smoothMax(nominalBarX, shinFrontAtBar + BAR_RADIUS_CM, 0.9)
-    : nominalBarX;
 
   // Kyphotic rounding shortens effective straight-line torso cord slightly & shifts shoulders forward
   const roundingIntensity =
@@ -1014,24 +1223,92 @@ function solveDeadliftFrame(
     return { x: sx, y: sy };
   };
 
-  let shoulder = solveShoulderForBar(barX);
-  let hip = solveTwoLinkIK(knee, shoulder, effFemur, effectiveTorsoLen, 1);
+  const solveDeadliftPoseForShin = (sAngle: number) => {
+    const kn: Point2D = {
+      x: ankle.x + effTibia * Math.sin(sAngle),
+      y: ankle.y + effTibia * Math.cos(sAngle),
+    };
+    const legFront = (hp: Point2D): number => {
+      const ys = [barY - 2.4, barY, barY + 2.4];
+      let maxX = -Infinity;
+      for (const qy of ys) {
+        const sX = segmentAnteriorSurfaceX(ankle, kn, ankleAntR, patellaAntR, qy);
+        const tX = segmentAnteriorSurfaceX(kn, hp, patellaAntR, thighUpperAntR, qy);
+        if (sX > maxX) maxX = sX;
+        if (tX > maxX) maxX = tX;
+      }
+      return maxX;
+    };
+    const shinFront = Math.max(
+      segmentAnteriorSurfaceX(ankle, kn, ankleAntR, patellaAntR, barY - 2.4),
+      segmentAnteriorSurfaceX(ankle, kn, ankleAntR, patellaAntR, barY),
+      segmentAnteriorSurfaceX(ankle, kn, ankleAntR, patellaAntR, barY + 2.4)
+    );
+    let bx = Number.isFinite(shinFront)
+      ? smoothMax(nominalBarX, shinFront + BAR_RADIUS_CM, 0.9)
+      : nominalBarX;
+    let sh = solveShoulderForBar(bx);
+    let hp = solveTwoLinkIK(kn, sh, effFemur, effectiveTorsoLen, 1);
 
-  // Pass 2: enforce smooth hard non-penetration against BOTH shin/patella AND anterior thigh/quadriceps
-  const legFrontX1 = computeLegFrontX(hip);
-  if (Number.isFinite(legFrontX1)) {
-    const clearedX1 = smoothMax(barX, legFrontX1 + BAR_RADIUS_CM, 0.9);
-    if (clearedX1 > barX + 0.05) {
-      barX = clearedX1;
-      shoulder = solveShoulderForBar(barX);
-      hip = solveTwoLinkIK(knee, shoulder, effFemur, effectiveTorsoLen, 1);
-      const legFrontX2 = computeLegFrontX(hip);
-      if (Number.isFinite(legFrontX2) && legFrontX2 + BAR_RADIUS_CM > barX) {
-        barX = legFrontX2 + BAR_RADIUS_CM;
-        shoulder = solveShoulderForBar(barX);
+    // Pass 2: hard non-penetration against BOTH shin/patella AND anterior thigh
+    const lf1 = legFront(hp);
+    if (Number.isFinite(lf1)) {
+      const cx1 = smoothMax(bx, lf1 + BAR_RADIUS_CM, 0.9);
+      if (cx1 > bx + 0.05) {
+        bx = cx1;
+        sh = solveShoulderForBar(bx);
+        hp = solveTwoLinkIK(kn, sh, effFemur, effectiveTorsoLen, 1);
+        const lf2 = legFront(hp);
+        if (Number.isFinite(lf2) && lf2 + BAR_RADIUS_CM > bx) {
+          bx = lf2 + BAR_RADIUS_CM;
+          sh = solveShoulderForBar(bx);
+        }
       }
     }
+    return {
+      knee: kn,
+      hip: hp,
+      shoulder: sh,
+      barX: bx,
+      hipAngle: angleDegBetweenPoints(hp, kn, sh),
+      computeLegFront: legFront,
+    };
+  };
+
+  // Hard 3D Torso-vs-Thigh non-penetration in Deadlift setup (narrow stance, toe-in, or deficit pull):
+  // If abdomen collides with anterior thighs, smoothly pull shins slightly more vertical to raise hips cleanly.
+  const minDeadliftHipDeg = computeMinHipClearanceDeg(
+    anthro,
+    stanceWidth,
+    footAngleDeg,
+    false,
+    true
+  );
+  let dlSolved = solveDeadliftPoseForShin(nominalShinAngle);
+  if (liftFactor < 0.72 && dlSolved.hipAngle < minDeadliftHipDeg) {
+    let hi = nominalShinAngle;
+    let lo = Math.max(-0.04, nominalShinAngle - 0.24);
+    let best = solveDeadliftPoseForShin(lo);
+    if (best.hipAngle >= minDeadliftHipDeg) {
+      for (let iter = 0; iter < 8; iter++) {
+        const mid = 0.5 * (lo + hi);
+        const test = solveDeadliftPoseForShin(mid);
+        if (test.hipAngle >= minDeadliftHipDeg) {
+          lo = mid;
+          best = test;
+        } else {
+          hi = mid;
+        }
+      }
+    }
+    dlSolved = best;
   }
+
+  const knee = dlSolved.knee;
+  let hip = dlSolved.hip;
+  const shoulder = dlSolved.shoulder;
+  let barX = dlSolved.barX;
+  const computeLegFrontX = dlSolved.computeLegFront;
 
   const lockoutBlend = smoothstep(0.88, 1.0, liftFactor);
   if (lockoutBlend > 0) {
@@ -1272,7 +1549,8 @@ function solveOhpFrame(
   };
 
   const lockoutShoulderY = ankleHeight + effTibia + effFemur + anthro.torsoCm;
-  const startBarY = shoulder.y + 3.5;
+  const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
+  const startBarY = shoulder.y + 5.2;
   const topBarY =
     lockoutShoulderY +
     lockoutSagHumerus +
@@ -1281,15 +1559,15 @@ function solveOhpFrame(
     (fault === 'lumbar_hyperext' ? 3.2 : 0);
   const barY = lerp(startBarY, topBarY, pushFactor);
 
-  // Hard collision-free horizontal bar trajectory
-  const chestFrontX = shoulder.x + anthro.chestDepthCm * 0.46;
-  const faceFrontX = head.x + 12.6;
-  const faceBand = 1 - smoothstep(13.5, 21.5, Math.abs(barY - head.y));
-  const chestBand = 1 - smoothstep(6.0, 15.0, Math.max(0, barY - shoulder.y));
+  // Hard collision-free horizontal bar trajectory calibrated to BodyParts3D clavicle/anterior-delt surface
+  const chestFrontX = shoulder.x + 13.6 * chestScaleX;
+  const faceFrontX = head.x + 13.4;
+  const faceBand = 1 - smoothstep(14.0, 22.5, Math.abs(barY - head.y));
+  const chestBand = 1 - smoothstep(8.0, 18.0, Math.max(0, barY - shoulder.y));
 
   // Fault: bar_forward presses +10 cm ahead of stacked shoulder/midfoot line
   const forwardDriftX = fault === 'bar_forward' ? 9.8 * (0.35 + 0.65 * pushFactor) : 0;
-  const desiredBarX = lerp(4.2, shoulder.x + 0.6, smoothstep(0.48, 0.92, pushFactor)) + forwardDriftX;
+  const desiredBarX = lerp(6.2, shoulder.x + 0.6, smoothstep(0.48, 0.92, pushFactor)) + forwardDriftX;
   let barX = desiredBarX;
   if (chestBand > 0.01) {
     barX = Math.max(barX, lerp(desiredBarX, chestFrontX + BAR_RADIUS_CM, chestBand));
@@ -1911,9 +2189,19 @@ export function solveFrontalFrame(
       elbowHalf = handHalf + 0.5;
     }
   } else if (exerciseId === 'bench') {
-    const flareExtra = fault === 'elbow_flare_90' ? 9.5 * depthFactor : 0;
-    elbowHalf =
-      lerp(handHalf * 0.96, Math.max(shoulderHalf * 0.95, handHalf - 3), depthFactor) + flareExtra;
+    const elbow3D = solveBenchArm3D(
+      sag.joints.shoulder.x,
+      sag.joints.shoulder.y,
+      shoulderHalf,
+      sag.barPosition.x,
+      sag.barPosition.y,
+      handHalf,
+      anthro.upperArmCm,
+      anthro.forearmCm,
+      depthFactor,
+      fault
+    );
+    elbowHalf = elbow3D.z;
     kneeHalf = Math.max(12, stanceHalf * 0.92 + Math.sin(kneeTrackRad) * 5.0);
   } else if (exerciseId === 'ohp') {
     elbowHalf = lerp(Math.max(shoulderHalf * 0.9, handHalf * 0.9), handHalf, depthFactor);

@@ -19,6 +19,7 @@ import { Mannequin3DViewport } from './Mannequin3DViewport';
 import {
   EXERCISE_FAULTS,
   analyzeExercise,
+  getBenchChestAnchor,
   gripWidthCmToPreset,
   presetToGripWidthCm,
   solveExerciseFrame,
@@ -2132,14 +2133,22 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
 
                 {exerciseId === 'bench' &&
                   (() => {
-                    const archCm =
-                      settings.benchArch === 'flat' ? 0 : settings.benchArch === 'moderate' ? 3.5 : 7.0;
-                    const chestTopY = floorY - (44 + anthro.chestDepthCm + archCm) * scale;
-                    const sternalX = shoulder.x - 10 * scale;
+                    const anchor = getBenchChestAnchor(anthro, settings);
+                    const touchSvg = toSvgPoint(
+                      { x: anchor.touchXCm, y: anchor.chestSurfaceYCm },
+                      originX,
+                      floorY,
+                      scale
+                    );
+                    const chestTopY = touchSvg.y;
+                    const touchSvgX = touchSvg.x;
+                    const hipEndX = hip.x + (shoulder.x - hip.x) * 0.22;
+                    const hipEndY = hip.y - 4;
+                    const ctrlY = 2 * chestTopY - 0.5 * (shoulder.y + hipEndY);
                     return (
                       <g>
                         <path
-                          d={`M ${shoulder.x} ${shoulder.y} Q ${sternalX} ${chestTopY - 8} ${hip.x + (shoulder.x - hip.x) * 0.22} ${hip.y - 4}`}
+                          d={`M ${shoulder.x} ${shoulder.y} Q ${touchSvgX} ${ctrlY} ${hipEndX} ${hipEndY}`}
                           fill="#CBD5E1"
                           fillOpacity={0.35}
                           stroke="#475569"
@@ -2148,13 +2157,13 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
                         />
                         {settings.benchBoardCm > 0 && (
                           <rect
-                            x={sternalX - 11 * scale}
+                            x={touchSvgX - 6.5 * scale}
                             y={chestTopY - settings.benchBoardCm * scale}
-                            width={18 * scale}
+                            width={13 * scale}
                             height={settings.benchBoardCm * scale}
                             rx={3}
                             fill="#F59E0B"
-                            fillOpacity={0.45}
+                            fillOpacity={0.55}
                             stroke="#B45309"
                             strokeWidth={1.6}
                           />

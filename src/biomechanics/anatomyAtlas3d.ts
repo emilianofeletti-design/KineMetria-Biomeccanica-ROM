@@ -126,8 +126,9 @@ const _colB = new THREE.Color();
 const _colE = new THREE.Color();
 
 /**
- * Maps each of the 177 BodyParts3D muscle/tendon mesh names to KineMetria's
- * 13 live biomechanical muscle activation groups, plus tendons & head/hand/foot tissue.
+ * Maps each of the 177 BodyParts3D muscle/tendon mesh names into 23 distinct
+ * biomechanical primary + secondary/deep stabilizer groups (plus tendons & passive anatomy)
+ * so every major and secondary muscle lights up independently in 3D.
  */
 function classifyMuscleGroup(name: string): string {
   const n = name.toLowerCase();
@@ -141,22 +142,44 @@ function classifyMuscleGroup(name: string): string {
     return 'tendons';
   }
 
-  // Quadriceps + anterior/medial thigh
+  // Quadriceps Femoris (anterior thigh prime extensors)
   if (
     n === 'rectus-femoris' ||
     n === 'vastus-lateralis' ||
     n === 'vastus-medialis' ||
-    n === 'vastus-intermedius' ||
-    n === 'sartorius' ||
-    n === 'tensor-fasciae-latae' ||
-    n === 'pectineus' ||
-    n.startsWith('adductor-') && !n.includes('pollicis') && !n.includes('hallucis') ||
-    n === 'gracilis'
+    n === 'vastus-intermedius'
   ) {
     return 'quadriceps';
   }
 
-  // Hamstrings
+  // Hip Adductors (medial thigh — major hip extensors in deep/wide squat & sumo deadlift)
+  if (
+    (n.startsWith('adductor-') && !n.includes('pollicis') && !n.includes('hallucis')) ||
+    n === 'gracilis' ||
+    n === 'pectineus'
+  ) {
+    return 'adductors';
+  }
+
+  // Hip Abductors & Deep External Rotators (Gluteus Medius/Minimus, TFL, Piriformis)
+  if (
+    n === 'gluteus-medius' ||
+    n === 'gluteus-minimus' ||
+    n === 'tensor-fasciae-latae' ||
+    n === 'piriformis' ||
+    n.startsWith('gemellus-') ||
+    n.startsWith('obturator-') ||
+    n === 'quadratus-femoris'
+  ) {
+    return 'abductors';
+  }
+
+  // Hip Flexors (Iliopsoas & Sartorius)
+  if (n === 'psoas-major' || n === 'iliacus' || n === 'sartorius') {
+    return 'hip_flexors';
+  }
+
+  // Hamstrings (posterior thigh)
   if (
     n === 'biceps-femoris' ||
     n === 'semitendinosus' ||
@@ -166,61 +189,69 @@ function classifyMuscleGroup(name: string): string {
     return 'hamstrings';
   }
 
-  // Glutes & hip stabilizers
-  if (
-    n.startsWith('gluteus-') ||
-    n === 'piriformis' ||
-    n.startsWith('gemellus-') ||
-    n.startsWith('obturator-') ||
-    n === 'quadratus-femoris' ||
-    n === 'iliacus' ||
-    n === 'psoas-major'
-  ) {
+  // Gluteus Maximus
+  if (n === 'gluteus-maximus') {
     return 'gluteus';
   }
 
-  // Calves & lower leg
+  // Calves (posterior lower leg plantarflexors)
   if (
     n === 'gastrocnemius' ||
     n === 'soleus' ||
     n === 'plantaris' ||
-    n.startsWith('tibialis-') ||
-    n.startsWith('fibularis-') ||
-    n === 'extensor-digitorum-longus' ||
-    n === 'extensor-hallucis-longus' ||
     n === 'flexor-digitorum-longus' ||
     n === 'flexor-hallucis-longus'
   ) {
     return 'calves';
   }
 
-  // Pectorals
-  if (n === 'pectoralis-major' || n === 'pectoralis-minor' || n === 'subclavius') {
+  // Anterior & Lateral Lower Leg (Tibialis Anterior/Posterior & Peroneals — dorsiflexion & foot tripod)
+  if (
+    n.startsWith('tibialis-') ||
+    n.startsWith('fibularis-') ||
+    n === 'extensor-digitorum-longus' ||
+    n === 'extensor-hallucis-longus'
+  ) {
+    return 'tibialis';
+  }
+
+  // Pectoralis Major
+  if (n === 'pectoralis-major' || n === 'subclavius') {
     return 'pectorals';
   }
 
-  // Latissimus dorsi & rotator cuff / teres
+  // Serratus Anterior & Pectoralis Minor (scapular upward rotation & protraction)
+  if (n === 'serratus-anterior' || n === 'pectoralis-minor') {
+    return 'serratus';
+  }
+
+  // Latissimus Dorsi & Teres Major
   if (
     n === 'latissimus-dorsi' ||
     n === 'teres-major' ||
-    n === 'teres-minor' ||
-    n === 'infraspinatus' ||
-    n === 'supraspinatus' ||
-    n === 'subscapularis' ||
     n === 'serratus-posterior-inferior'
   ) {
     return 'lats';
   }
 
-  // Trapezius & upper back scapular retractors
+  // Rotator Cuff (Infraspinatus, Supraspinatus, Subscapularis, Teres Minor)
   if (
-    n === 'trapezius' ||
-    n.startsWith('rhomboid-') ||
-    n === 'levator-scapulae' ||
-    n === 'serratus-posterior-superior' ||
-    n.startsWith('splenius-')
+    n === 'infraspinatus' ||
+    n === 'supraspinatus' ||
+    n === 'subscapularis' ||
+    n === 'teres-minor'
   ) {
+    return 'rotator_cuff';
+  }
+
+  // Trapezius
+  if (n === 'trapezius' || n === 'serratus-posterior-superior') {
     return 'trapezius';
+  }
+
+  // Rhomboids & Levator Scapulae (scapular retraction & downward rotation)
+  if (n.startsWith('rhomboid-') || n === 'levator-scapulae') {
+    return 'rhomboids';
   }
 
   // Erector Spinae & paraspinal deep extensors
@@ -233,20 +264,25 @@ function classifyMuscleGroup(name: string): string {
     n === 'rotatores' ||
     n === 'interspinales' ||
     n === 'intertransversarii' ||
-    n === 'levatores-costarum' ||
-    n === 'quadratus-lumborum'
+    n === 'levatores-costarum'
   ) {
     return 'erector';
   }
 
-  // Core / Abs / Obliques / Serratus
+  // Obliques, Transversus Abdominis & Quadratus Lumborum (lateral bracing wall)
   if (
-    n === 'rectus-abdominis' ||
-    n === 'pyramidalis' ||
     n === 'external-oblique' ||
     n === 'internal-oblique' ||
     n === 'transversus-abdominis' ||
-    n === 'serratus-anterior' ||
+    n === 'quadratus-lumborum'
+  ) {
+    return 'obliques';
+  }
+
+  // Anterior Core (Rectus Abdominis, Diaphragm & Intercostals)
+  if (
+    n === 'rectus-abdominis' ||
+    n === 'pyramidalis' ||
     n.includes('intercostal') ||
     n === 'transversus-thoracis' ||
     n === 'diaphragm'
@@ -259,19 +295,23 @@ function classifyMuscleGroup(name: string): string {
     return 'deltoids';
   }
 
-  // Biceps & elbow flexors
-  if (n === 'biceps-brachii' || n === 'brachialis' || n === 'coracobrachialis') {
+  // Biceps Brachii
+  if (n === 'biceps-brachii') {
     return 'biceps';
   }
 
-  // Triceps
+  // Brachialis, Brachioradialis & Coracobrachialis (deep elbow flexors & pronated pulling)
+  if (n === 'brachialis' || n === 'brachioradialis' || n === 'coracobrachialis') {
+    return 'brachialis';
+  }
+
+  // Triceps Brachii & Anconeus
   if (n === 'triceps-brachii' || n === 'anconeus') {
     return 'triceps';
   }
 
-  // Forearms
+  // Forearm wrist/finger flexors & extensors
   if (
-    n === 'brachioradialis' ||
     n === 'pronator-teres' ||
     n === 'pronator-quadratus' ||
     n === 'supinator' ||
@@ -290,7 +330,18 @@ function classifyMuscleGroup(name: string): string {
     return 'forearms';
   }
 
-  // Facial, cervical neck, intrinsic hands & feet
+  // Cervical Stabilizers (SCM, Splenius, Scalenes)
+  if (
+    n === 'sternocleidomastoid' ||
+    n.startsWith('splenius-') ||
+    n.startsWith('scalenus-') ||
+    n === 'longus-capitis' ||
+    n === 'longus-colli'
+  ) {
+    return 'neck';
+  }
+
+  // Facial, intrinsic hands & feet, pelvic floor
   return 'passive_anatomy';
 }
 
