@@ -1,0 +1,6 @@
+{
+  "name": "KineMetria — Biomeccanica & ROM",
+  "description": "Calcolatore biomeccanico di ROM e angoli articolari basato sulle misure antropomorfiche con simulazione animata degli esercizi da palestra.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

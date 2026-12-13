@@ -1,0 +1,1234 @@
+import React, { useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RotateCw, Compass, Layers, AlertTriangle, Crosshair } from 'lucide-react';
+import {
+  AnatomyAtlasRig,
+  AnatomyDisplayMode,
+  createAnatomyAtlasRig,
+  loadAnatomyAtlasCache,
+  updateAnatomyAtlasRig,
+} from '../biomechanics/anatomyAtlas3d';
+import { MuscleInfo } from '../biomechanics/muscles';
+import { sampleTrajectory3D, solvePose3D } from '../biomechanics/pose3d';
+import { Anthropometrics, ExerciseId, ExerciseSettings } from '../biomechanics/types';
+
+export type CameraPresetId = 'hero' | 'side' | 'front' | 'back' | 'top';
+
+interface Mannequin3DViewportProps {
+  exerciseId: ExerciseId;
+  anthro: Anthropometrics;
+  settings: ExerciseSettings;
+  ghostSettings: ExerciseSettings | null;
+  progress: number;
+  muscles: MuscleInfo[];
+  showMuscles: boolean;
+  showPath: boolean;
+  showAngles: boolean;
+  showCoM: boolean;
+  highlightedMuscleId: string | null;
+  onHighlightMuscle: (id: string | null) => void;
+  ghostDeltaSummary: {
+    label: string;
+    romText: string;
+    torsoText: string | null;
+    hipArmText: string | null;
+  } | null;
+}
+
+function createMetricFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#EAEFF5';
+    ctx.fillRect(0, 0, size, size);
+
+    // Subtle 25cm subdivision lines (tile represents 1m x 1m)
+    ctx.strokeStyle = '#DAE2EC';
+    ctx.lineWidth = 2;
+    const step = size / 4;
+    for (let i = 0; i <= 4; i++) {
+      const p = i * step;
+      ctx.beginPath();
+      ctx.moveTo(p, 0);
+      ctx.lineTo(p, size);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, p);
+      ctx.lineTo(size, p);
+      ctx.stroke();
+    }
+
+    // Major 1m border accent
+    ctx.strokeStyle = '#BFCBD9';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(12, 12);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function createContactShadowTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 12, size / 2, size / 2, size / 2);
+    grad.addColorStop(0.0, 'rgba(15, 23, 42, 0.32)');
+    grad.addColorStop(0.55, 'rgba(15, 23, 42, 0.14)');
+    grad.addColorStop(1.0, 'rgba(15, 23, 42, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function getCameraPresetVectors(
+  preset: CameraPresetId,
+  exerciseId: ExerciseId
+): { pos: [number, number, number]; target: [number, number, number] } {
+  const targetY =
+    exerciseId === 'pullup'
+      ? 1.72
+      : exerciseId === 'ohp'
+      ? 1.24
+      : exerciseId === 'bench'
+      ? 0.68
+      : 0.88;
+  const targetX = exerciseId === 'bench' ? -0.16 : 0.0;
+  const dist =
+    exerciseId === 'pullup'
+      ? 4.25
+      : exerciseId === 'ohp'
+      ? 3.95
+      : exerciseId === 'bench'
+      ? 2.48
+      : 3.15;
+
+  switch (preset) {
+    case 'hero':
+      return {
+        pos: [
+          targetX + dist * (exerciseId === 'bench' ? -0.46 : 0.64),
+          targetY + (exerciseId === 'bench' ? 0.78 : 0.32),
+          dist * (exerciseId === 'bench' ? 0.82 : 0.72),
+        ],
+        target: [targetX, targetY, 0],
+      };
+    case 'side':
+      return {
+        pos: [targetX, targetY + 0.06, dist],
+        target: [targetX, targetY, 0],
+      };
+    case 'front':
+      return {
+        pos: [targetX + dist, targetY + 0.08, 0.02],
+        target: [targetX, targetY, 0],
+      };
+    case 'back':
+      return {
+        pos: [targetX - dist, targetY + 0.12, 0.02],
+        target: [targetX, targetY, 0],
+      };
+    case 'top':
+      return {
+        pos: [targetX + 0.55, targetY + dist * 0.9, 0.55],
+        target: [targetX, targetY - 0.1, 0],
+      };
+  }
+}
+
+export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
+  exerciseId,
+  anthro,
+  settings,
+  ghostSettings,
+  progress,
+  muscles,
+  showMuscles,
+  showPath,
+  showAngles,
+  showCoM,
+  highlightedMuscleId,
+  onHighlightMuscle,
+  ghostDeltaSummary,
+}) => {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [activePreset, setActivePreset] = useState<CameraPresetId>('hero');
+  const [displayMode, setDisplayMode] = useState<AnatomyDisplayMode>('ecorche');
+  const [atlasStatus, setAtlasStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [webglLost, setWebglLost] = useState(false);
+
+  // Store live React props in ref so WebGL scene never tears down on state changes
+  const stateRef = useRef({
+    exerciseId,
+    anthro,
+    settings,
+    ghostSettings,
+    progress,
+    muscles,
+    showMuscles,
+    showPath,
+    showCoM,
+    displayMode,
+    highlightedMuscleId,
+    onHighlightMuscle,
+  });
+  stateRef.current = {
+    exerciseId,
+    anthro,
+    settings,
+    ghostSettings,
+    progress,
+    muscles,
+    showMuscles,
+    showPath,
+    showCoM,
+    displayMode,
+    highlightedMuscleId,
+    onHighlightMuscle,
+  };
+
+  // Camera transition target ref (null = free user orbit)
+  const cameraGoalRef = useRef<{
+    pos: THREE.Vector3;
+    target: THREE.Vector3;
+  } | null>(null);
+
+  const triggerPreset = (preset: CameraPresetId) => {
+    setActivePreset(preset);
+    const { pos, target } = getCameraPresetVectors(preset, stateRef.current.exerciseId);
+    cameraGoalRef.current = {
+      pos: new THREE.Vector3(...pos),
+      target: new THREE.Vector3(...target),
+    };
+  };
+
+  // Smoothly re-frame camera target height when switching exercises
+  const prevExerciseRef = useRef<ExerciseId>(exerciseId);
+  useEffect(() => {
+    if (prevExerciseRef.current !== exerciseId) {
+      prevExerciseRef.current = exerciseId;
+      const { pos, target } = getCameraPresetVectors(activePreset, exerciseId);
+      cameraGoalRef.current = {
+        pos: new THREE.Vector3(...pos),
+        target: new THREE.Vector3(...target),
+      };
+    }
+  }, [exerciseId, activePreset]);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    // Software WebGL detection from GPU renderer string (never UA)
+    const isSoftwareGl = (() => {
+      const probe = document.createElement('canvas').getContext('webgl2');
+      if (!probe) return true;
+      const ext = probe.getExtension('WEBGL_debug_renderer_info');
+      const param = ext ? ext.UNMASKED_RENDERER_WEBGL : probe.RENDERER;
+      const gpu = String(probe.getParameter(param));
+      probe.getExtension('WEBGL_lose_context')?.loseContext();
+      return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    })();
+
+    const width = Math.max(300, container.clientWidth);
+    const height = Math.max(380, container.clientHeight);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#EFF3F8');
+    scene.fog = new THREE.Fog('#EFF3F8', 6.8, 16);
+
+    const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40);
+    const initCam = getCameraPresetVectors('hero', stateRef.current.exerciseId);
+    camera.position.set(...initCam.pos);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: !isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    renderer.setSize(width, height);
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    renderer.shadowMap.enabled = !isSoftwareGl;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(renderer.domElement);
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      setWebglLost(true);
+    };
+    const handleContextRestored = () => {
+      setWebglLost(false);
+    };
+    renderer.domElement.addEventListener('webglcontextlost', handleContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', handleContextRestored);
+
+    // Mandatory studio environment reflection via RoomEnvironment
+    const pmremGenerator = new THREE.PMREMGenerator(renderer);
+    const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+    scene.environment = envRT.texture;
+    scene.environmentIntensity = 0.62;
+    pmremGenerator.dispose();
+
+    // Anatomical Medical Museum 3-Point Studio Lighting (carves deep relief into real MRI muscles & bones)
+    const hemiLight = new THREE.HemisphereLight('#F8FAFC', '#CBD5E1', 0.88);
+    hemiLight.position.set(0, 8, 0);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight('#FFF6ED', 2.15);
+    keyLight.position.set(3.2, 5.4, 3.2);
+    keyLight.castShadow = !isSoftwareGl;
+    keyLight.shadow.mapSize.width = 1024;
+    keyLight.shadow.mapSize.height = 1024;
+    keyLight.shadow.camera.near = 0.5;
+    keyLight.shadow.camera.far = 14;
+    keyLight.shadow.camera.left = -2.4;
+    keyLight.shadow.camera.right = 2.4;
+    keyLight.shadow.camera.top = 3.0;
+    keyLight.shadow.camera.bottom = -1.2;
+    keyLight.shadow.bias = -0.0005;
+    keyLight.shadow.normalBias = 0.02;
+    scene.add(keyLight);
+
+    // Cool sculptural rim light defining back, lats, glutes & hamstrings
+    const rimLight = new THREE.DirectionalLight('#DCEEFF', 0.95);
+    rimLight.position.set(-3.2, 3.6, -2.8);
+    scene.add(rimLight);
+
+    // Warm subtle lateral fill to illuminate oblique & lateral deltoid contours
+    const fillLight = new THREE.DirectionalLight('#FEF3C7', 0.52);
+    fillLight.position.set(1.4, 2.0, -3.6);
+    scene.add(fillLight);
+
+    // OrbitControls for 360-degree user inspection
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(...initCam.target);
+    controls.enableDamping = !isSoftwareGl;
+    controls.dampingFactor = 0.07;
+    controls.enablePan = true;
+    controls.minDistance = 0.95;
+    controls.maxDistance = 6.2;
+    controls.maxPolarAngle = Math.PI * 0.495;
+    controls.update();
+
+    const handleControlsStart = () => {
+      cameraGoalRef.current = null;
+    };
+    controls.addEventListener('start', handleControlsStart);
+
+    // Metric Calibration Floor Plane + Soft Contact Grounding Shadow + Midfoot Axis
+    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const floorTex = createMetricFloorTexture(maxAnisotropy);
+    const floorGeo = new THREE.PlaneGeometry(12, 12);
+    const floorMat = new THREE.MeshStandardMaterial({
+      map: floorTex,
+      roughness: 0.88,
+      metalness: 0.03,
+    });
+    const floorMesh = new THREE.Mesh(floorGeo, floorMat);
+    floorMesh.rotation.x = -Math.PI / 2;
+    floorMesh.receiveShadow = true;
+    scene.add(floorMesh);
+
+    const contactTex = createContactShadowTexture();
+    const contactGeo = new THREE.PlaneGeometry(1.5, 1.5);
+    const contactMat = new THREE.MeshBasicMaterial({
+      map: contactTex,
+      transparent: true,
+      depthWrite: false,
+    });
+    const contactShadow = new THREE.Mesh(contactGeo, contactMat);
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.003;
+    scene.add(contactShadow);
+
+    const axisGeo = new THREE.PlaneGeometry(0.016, 2.6);
+    const axisMat = new THREE.MeshBasicMaterial({
+      color: '#64748B',
+      transparent: true,
+      opacity: 0.38,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const axisStrip = new THREE.Mesh(axisGeo, axisMat);
+    axisStrip.rotation.x = -Math.PI / 2;
+    axisStrip.position.y = 0.004;
+    scene.add(axisStrip);
+
+    // Shared basic geometries for gym apparatus & barbell
+    const appBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    const appCylGeo = new THREE.CylinderGeometry(1, 1, 1, 20);
+
+    // Apparatus Group (Bench, Pull-up Rig, Squat Heel Wedges, Bench Board, Deadlift Blocks)
+    const apparatusGroup = new THREE.Group();
+    scene.add(apparatusGroup);
+
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: '#475569',
+      roughness: 0.34,
+      metalness: 0.74,
+    });
+    const padMat = new THREE.MeshStandardMaterial({
+      color: '#1E293B',
+      roughness: 0.72,
+      metalness: 0.06,
+    });
+    const modifierMat = new THREE.MeshStandardMaterial({
+      color: '#D97706',
+      roughness: 0.46,
+      metalness: 0.14,
+    });
+
+    // Bench Press Sub-Group
+    const benchGroup = new THREE.Group();
+    const benchPad = new THREE.Mesh(appBoxGeo, padMat);
+    benchPad.scale.set(1.22, 0.075, 0.31);
+    benchPad.position.set(-0.32, 0.402, 0);
+    benchPad.castShadow = true;
+    benchPad.receiveShadow = true;
+    benchGroup.add(benchPad);
+
+    const benchLegFront = new THREE.Mesh(appBoxGeo, steelMat);
+    benchLegFront.scale.set(0.065, 0.365, 0.24);
+    benchLegFront.position.set(-0.78, 0.182, 0);
+    benchGroup.add(benchLegFront);
+
+    const benchLegRear = new THREE.Mesh(appBoxGeo, steelMat);
+    benchLegRear.scale.set(0.065, 0.365, 0.24);
+    benchLegRear.position.set(0.12, 0.182, 0);
+    benchGroup.add(benchLegRear);
+
+    const benchRackL = new THREE.Mesh(appBoxGeo, steelMat);
+    benchRackL.scale.set(0.045, 0.98, 0.045);
+    benchRackL.position.set(0.24, 0.49, -0.58);
+    benchGroup.add(benchRackL);
+
+    const benchRackR = new THREE.Mesh(appBoxGeo, steelMat);
+    benchRackR.scale.set(0.045, 0.98, 0.045);
+    benchRackR.position.set(0.24, 0.49, 0.58);
+    benchGroup.add(benchRackR);
+
+    const benchBoard = new THREE.Mesh(appBoxGeo, modifierMat);
+    benchBoard.visible = false;
+    benchGroup.add(benchBoard);
+    apparatusGroup.add(benchGroup);
+
+    // Pull-up Rig Sub-Group (wide unobstructed competition rig frame)
+    const pullupGroup = new THREE.Group();
+    const pullupBar = new THREE.Mesh(appCylGeo, steelMat);
+    pullupBar.rotation.x = Math.PI / 2;
+    pullupBar.scale.set(0.017, 1.88, 0.017);
+    pullupBar.position.set(0, 2.6, 0);
+    pullupGroup.add(pullupBar);
+
+    const pullupPostL = new THREE.Mesh(appBoxGeo, steelMat);
+    pullupPostL.scale.set(0.052, 2.64, 0.052);
+    pullupPostL.position.set(0, 1.32, -0.94);
+    pullupGroup.add(pullupPostL);
+
+    const pullupPostR = new THREE.Mesh(appBoxGeo, steelMat);
+    pullupPostR.scale.set(0.052, 2.64, 0.052);
+    pullupPostR.position.set(0, 1.32, 0.94);
+    pullupGroup.add(pullupPostR);
+
+    const dipBeltPlate = new THREE.Mesh(appCylGeo, modifierMat);
+    dipBeltPlate.rotation.z = Math.PI / 2;
+    dipBeltPlate.visible = false;
+    pullupGroup.add(dipBeltPlate);
+    apparatusGroup.add(pullupGroup);
+
+    // Squat Heel Wedges Sub-Group
+    const heelWedgeGroup = new THREE.Group();
+    const wedgeL = new THREE.Mesh(appBoxGeo, modifierMat);
+    const wedgeR = new THREE.Mesh(appBoxGeo, modifierMat);
+    heelWedgeGroup.add(wedgeL, wedgeR);
+    apparatusGroup.add(heelWedgeGroup);
+
+    // Deadlift Blocks Sub-Group
+    const deadliftBlocksGroup = new THREE.Group();
+    const blockL = new THREE.Mesh(appBoxGeo, steelMat);
+    const blockR = new THREE.Mesh(appBoxGeo, steelMat);
+    deadliftBlocksGroup.add(blockL, blockR);
+    apparatusGroup.add(deadliftBlocksGroup);
+
+    // 3D Bar Trajectory Lines (Primary Blue & Ghost Amber)
+    const trajSamples = 48;
+    const primaryTrajGeo = new THREE.BufferGeometry();
+    primaryTrajGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((trajSamples + 1) * 3), 3)
+    );
+    const primaryTrajMat = new THREE.LineBasicMaterial({ color: '#2563EB' });
+    const primaryTrajLine = new THREE.Line(primaryTrajGeo, primaryTrajMat);
+    scene.add(primaryTrajLine);
+
+    const ghostTrajGeo = new THREE.BufferGeometry();
+    ghostTrajGeo.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array((trajSamples + 1) * 3), 3)
+    );
+    const ghostTrajMat = new THREE.LineBasicMaterial({
+      color: '#F59E0B',
+      transparent: true,
+      opacity: 0.65,
+    });
+    const ghostTrajLine = new THREE.Line(ghostTrajGeo, ghostTrajMat);
+    scene.add(ghostTrajLine);
+
+    // 3D Live Center-of-Mass (CoM) & Lever-Arm Vector Overlay (zero-GC pre-allocated primitives)
+    const comLeverGroup = new THREE.Group();
+    scene.add(comLeverGroup);
+
+    const comSphereGeo = new THREE.SphereGeometry(0.036, 18, 14);
+    const comHaloGeo = new THREE.TorusGeometry(0.056, 0.006, 10, 28);
+    const comFloorRingGeo = new THREE.RingGeometry(0.055, 0.092, 32);
+    const comFloorDotGeo = new THREE.CircleGeometry(0.024, 20);
+    const leverEndGeo = new THREE.SphereGeometry(0.018, 12, 10);
+
+    const comCoreMat = new THREE.MeshStandardMaterial({
+      color: '#10B981',
+      emissive: new THREE.Color('#059669'),
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+      metalness: 0.15,
+    });
+    const comAccentMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.85,
+      depthTest: true,
+    });
+    const comFloorMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const comPlumbMat = new THREE.MeshBasicMaterial({
+      color: '#10B981',
+      transparent: true,
+      opacity: 0.65,
+    });
+
+    const comSphere = new THREE.Mesh(comSphereGeo, comCoreMat);
+    comSphere.renderOrder = 4;
+    comLeverGroup.add(comSphere);
+
+    const comHalo = new THREE.Mesh(comHaloGeo, comAccentMat);
+    comHalo.renderOrder = 4;
+    comLeverGroup.add(comHalo);
+
+    const comPlumbShaft = new THREE.Mesh(appCylGeo, comPlumbMat);
+    comPlumbShaft.renderOrder = 3;
+    comLeverGroup.add(comPlumbShaft);
+
+    const comFloorRing = new THREE.Mesh(comFloorRingGeo, comFloorMat);
+    comFloorRing.rotation.x = -Math.PI / 2;
+    comFloorRing.position.y = 0.007;
+    comFloorRing.renderOrder = 2;
+    comLeverGroup.add(comFloorRing);
+
+    const comFloorDot = new THREE.Mesh(comFloorDotGeo, comFloorMat);
+    comFloorDot.rotation.x = -Math.PI / 2;
+    comFloorDot.position.y = 0.008;
+    comFloorDot.renderOrder = 2;
+    comLeverGroup.add(comFloorDot);
+
+    // 3 Color-coded horizontal 3D Lever-Arm Vector Bars (Hip/Shoulder = emerald, Knee/Elbow = blue, L5/S1 = amber)
+    const leverColors = ['#059669', '#2563EB', '#D97706'];
+    const leverMats = leverColors.map(
+      (hex) =>
+        new THREE.MeshBasicMaterial({
+          color: hex,
+          transparent: true,
+          opacity: 0.92,
+        })
+    );
+    const leverBars = leverMats.map((mat) => {
+      const bar = new THREE.Mesh(appCylGeo, mat);
+      bar.rotation.z = Math.PI / 2;
+      bar.renderOrder = 4;
+      comLeverGroup.add(bar);
+      return bar;
+    });
+    const leverJointDots = leverMats.map((mat) => {
+      const dot = new THREE.Mesh(leverEndGeo, mat);
+      dot.renderOrder = 4;
+      comLeverGroup.add(dot);
+      return dot;
+    });
+    const leverAxisDots = leverMats.map((mat) => {
+      const dot = new THREE.Mesh(leverEndGeo, mat);
+      dot.renderOrder = 4;
+      comLeverGroup.add(dot);
+      return dot;
+    });
+
+    const _colBalanced = new THREE.Color('#10B981');
+    const _colCaution = new THREE.Color('#F59E0B');
+    const _colHigh = new THREE.Color('#EF4444');
+
+    // Async load real 419-structure BodyParts3D GPU-Skinned Medical Atlas (cached across remounts)
+    let primaryRig: AnatomyAtlasRig | null = null;
+    let ghostRig: AnatomyAtlasRig | null = null;
+    let disposed = false;
+
+    loadAnatomyAtlasCache()
+      .then((cache) => {
+        if (disposed) return;
+        primaryRig = createAnatomyAtlasRig(cache, false, { cylinder: appCylGeo });
+        scene.add(primaryRig.root);
+
+        ghostRig = createAnatomyAtlasRig(cache, true, { cylinder: appCylGeo });
+        ghostRig.root.visible = false;
+        scene.add(ghostRig.root);
+
+        if (!isSoftwareGl) {
+          renderer.compile(scene, camera);
+        }
+        setAtlasStatus('ready');
+      })
+      .catch(() => {
+        if (!disposed) setAtlasStatus('error');
+      });
+
+    // Click-to-inspect raycasting on dedicated layer 1 (runs only on click to preserve locked 60fps)
+    const raycaster = new THREE.Raycaster();
+    raycaster.layers.set(1);
+    const pointer = new THREE.Vector2();
+    let pointerDownX = 0;
+    let pointerDownY = 0;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      pointerDownX = e.clientX;
+      pointerDownY = e.clientY;
+    };
+
+    const handlePointerClick = (e: PointerEvent) => {
+      if (!primaryRig || stateRef.current.displayMode === 'skeleton') return;
+      // Ignore orbit drags
+      if (Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(primaryRig.interactiveMeshes, false);
+      for (const hit of hits) {
+        if (hit.object.visible && typeof hit.object.userData.muscleId === 'string') {
+          const hitId = hit.object.userData.muscleId;
+          const cur = stateRef.current.highlightedMuscleId;
+          stateRef.current.onHighlightMuscle(cur === hitId ? null : hitId);
+          return;
+        }
+      }
+    };
+
+    renderer.domElement.style.cursor = 'grab';
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('click', handlePointerClick);
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.max(240, Math.floor(entry.contentRect.width));
+      const h = Math.max(340, Math.floor(entry.contentRect.height));
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    });
+    resizeObserver.observe(container);
+
+    let lastTrajKey = '';
+    let frameId = 0;
+    let lastTickTime = performance.now();
+
+    const afterDraw = (cb: () => void) => {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (disposed) return;
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 4);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 32);
+        }
+      };
+      frameId = window.setTimeout(poll, 4);
+    };
+
+    const updateTrajectoryBuffer = (
+      geo: THREE.BufferGeometry,
+      ex: ExerciseId,
+      an: Anthropometrics,
+      st: ExerciseSettings
+    ) => {
+      const pts = sampleTrajectory3D(ex, an, st, trajSamples);
+      const attr = geo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < pts.length; i++) {
+        attr.setXYZ(i, pts[i].x, pts[i].y, pts[i].z);
+      }
+      attr.needsUpdate = true;
+    };
+
+    // Pre-allocated spherical scratch objects for zero-GC orbital camera preset transitions
+    const _curOffset = new THREE.Vector3();
+    const _goalOffset = new THREE.Vector3();
+    const _curSph = new THREE.Spherical();
+    const _goalSph = new THREE.Spherical();
+
+    const tick = () => {
+      if (disposed) return;
+      const now = performance.now();
+      const dt = Math.min(0.1, (now - lastTickTime) / 1000);
+      lastTickTime = now;
+
+      const s = stateRef.current;
+
+      // Smooth damped spherical orbital camera preset transitions (never cuts through the body!)
+      const goal = cameraGoalRef.current;
+      if (goal) {
+        if (isSoftwareGl) {
+          // Crisp immediate framing on software renderers so presets never linger mid-transition
+          controls.target.copy(goal.target);
+          camera.position.copy(goal.pos);
+          cameraGoalRef.current = null;
+        } else {
+          const lambda = 8.5;
+          _curOffset.subVectors(camera.position, controls.target);
+          _goalOffset.subVectors(goal.pos, goal.target);
+          _curSph.setFromVector3(_curOffset);
+          _goalSph.setFromVector3(_goalOffset);
+
+          let dTheta = _goalSph.theta - _curSph.theta;
+          while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+          while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+
+          _curSph.radius = THREE.MathUtils.damp(_curSph.radius, _goalSph.radius, lambda, dt);
+          _curSph.phi = THREE.MathUtils.damp(_curSph.phi, _goalSph.phi, lambda, dt);
+          _curSph.theta = _curSph.theta + (1 - Math.exp(-lambda * dt)) * dTheta;
+
+          controls.target.x = THREE.MathUtils.damp(controls.target.x, goal.target.x, lambda, dt);
+          controls.target.y = THREE.MathUtils.damp(controls.target.y, goal.target.y, lambda, dt);
+          controls.target.z = THREE.MathUtils.damp(controls.target.z, goal.target.z, lambda, dt);
+
+          _curOffset.setFromSpherical(_curSph);
+          camera.position.copy(controls.target).add(_curOffset);
+
+          if (
+            camera.position.distanceTo(goal.pos) < 0.015 &&
+            controls.target.distanceTo(goal.target) < 0.015
+          ) {
+            camera.position.copy(goal.pos);
+            controls.target.copy(goal.target);
+            cameraGoalRef.current = null;
+          }
+        }
+      }
+
+      controls.update();
+
+      const pose = solvePose3D(s.exerciseId, s.anthro, s.settings, s.progress);
+      contactShadow.position.x = s.exerciseId === 'bench' ? -0.32 : pose.pelvisCenter.x * 0.5;
+
+      // Drive GPU-skinned BodyParts3D anatomical rigs
+      if (primaryRig) {
+        updateAnatomyAtlasRig(
+          primaryRig,
+          pose,
+          s.exerciseId,
+          s.anthro,
+          s.muscles,
+          s.showMuscles,
+          s.displayMode,
+          s.highlightedMuscleId
+        );
+      }
+
+      if (ghostRig) {
+        if (s.ghostSettings) {
+          const gPose = solvePose3D(s.exerciseId, s.anthro, s.ghostSettings, s.progress);
+          ghostRig.root.visible = true;
+          updateAnatomyAtlasRig(
+            ghostRig,
+            gPose,
+            s.exerciseId,
+            s.anthro,
+            [],
+            false,
+            'ecorche',
+            null
+          );
+        } else {
+          ghostRig.root.visible = false;
+        }
+      }
+
+      // Update apparatus visibility & equipment modifiers
+      benchGroup.visible = s.exerciseId === 'bench';
+      if (s.exerciseId === 'bench') {
+        const boardCm = s.settings.benchBoardCm || 0;
+        benchBoard.visible = boardCm > 0;
+        if (boardCm > 0) {
+          const archCm =
+            s.settings.benchArch === 'flat' ? 0 : s.settings.benchArch === 'moderate' ? 3.5 : 7.0;
+          const boardH = boardCm * 0.01;
+          const chestTopM = (44 + s.anthro.chestDepthCm + archCm) * 0.01;
+          benchBoard.scale.set(0.18, boardH, 0.24);
+          benchBoard.position.set(pose.barCenter.x, chestTopM + boardH / 2, 0);
+        }
+      }
+
+      pullupGroup.visible = s.exerciseId === 'pullup';
+      if (s.exerciseId === 'pullup') {
+        const addedKg = s.settings.pullupAddedKg || 0;
+        dipBeltPlate.visible = addedKg > 0;
+        if (addedKg > 0) {
+          const r = 0.09 + Math.min(0.11, addedKg * 0.002);
+          dipBeltPlate.scale.set(r, 0.045, r);
+          dipBeltPlate.position.set(pose.pelvisCenter.x, pose.pelvisCenter.y - 0.24, 0);
+        }
+      }
+
+      const heelCm = s.exerciseId === 'squat' ? s.settings.squatHeelLiftCm || 0 : 0;
+      heelWedgeGroup.visible = heelCm > 0;
+      if (heelCm > 0) {
+        const hM = heelCm * 0.01;
+        wedgeL.scale.set(0.1, hM, 0.1);
+        wedgeL.position.set(pose.footHeels.left.x, hM / 2, pose.footHeels.left.z);
+        wedgeR.scale.set(0.1, hM, 0.1);
+        wedgeR.position.set(pose.footHeels.right.x, hM / 2, pose.footHeels.right.z);
+      }
+
+      const blockExtraCm =
+        s.exerciseId === 'deadlift' ? Math.max(0, (s.settings.deadliftPlateRadiusCm || 22.5) - 22.5) : 0;
+      deadliftBlocksGroup.visible = blockExtraCm > 0;
+      if (blockExtraCm > 0) {
+        const bH = blockExtraCm * 0.01;
+        const pZ = pose.barHalfLengthM - 0.14;
+        blockL.scale.set(0.36, bH, 0.28);
+        blockL.position.set(pose.barCenter.x, bH / 2, -pZ);
+        blockR.scale.set(0.36, bH, 0.28);
+        blockR.position.set(pose.barCenter.x, bH / 2, pZ);
+      }
+
+      // Update 3D bar trajectory lines only when parameters change
+      const trajKey = JSON.stringify([s.exerciseId, s.anthro, s.settings, s.ghostSettings]);
+      if (trajKey !== lastTrajKey) {
+        lastTrajKey = trajKey;
+        updateTrajectoryBuffer(primaryTrajGeo, s.exerciseId, s.anthro, s.settings);
+        if (s.ghostSettings) {
+          updateTrajectoryBuffer(ghostTrajGeo, s.exerciseId, s.anthro, s.ghostSettings);
+        }
+      }
+      primaryTrajLine.visible = s.showPath;
+      ghostTrajLine.visible = s.showPath && Boolean(s.ghostSettings);
+
+      // Update 3D Live Center-of-Mass Marker, Plumb Line & Color-Coded Lever-Arm Vectors
+      comLeverGroup.visible = s.showCoM;
+      if (s.showCoM) {
+        const comX = pose.com.x;
+        const comY = pose.com.y;
+        const driftCm = Math.abs(pose.frame.com.x);
+        const statusColor =
+          s.exerciseId === 'bench'
+            ? _colBalanced
+            : driftCm <= 5.5
+            ? _colBalanced
+            : driftCm <= 9.5
+            ? _colCaution
+            : _colHigh;
+
+        comCoreMat.color.copy(statusColor);
+        comCoreMat.emissive.copy(statusColor);
+        comAccentMat.color.copy(statusColor);
+        comFloorMat.color.copy(statusColor);
+        comPlumbMat.color.copy(statusColor);
+
+        // Place CoM marker slightly offset in +Z (0.28 m) on side plane so it stays crisp and unobstructed
+        const overlayZ = s.exerciseId === 'bench' ? 0.34 : 0.28;
+        comSphere.position.set(comX, comY, overlayZ);
+        comHalo.position.set(comX, comY, overlayZ);
+
+        // Vertical plumb line & floor target ring (not applicable to supine bench press)
+        const isBench = s.exerciseId === 'bench';
+        comPlumbShaft.visible = !isBench;
+        comFloorRing.visible = !isBench;
+        comFloorDot.visible = !isBench;
+        if (!isBench) {
+          // In pull-up connects CoM up to overhead bar (2.60 m) AND down to floor
+          const plumbTopY = s.exerciseId === 'pullup' ? 2.6 : comY;
+          const plumbBotY = 0.008;
+          const plumbH = Math.max(0.05, plumbTopY - plumbBotY);
+          comPlumbShaft.scale.set(0.006, plumbH, 0.006);
+          comPlumbShaft.position.set(comX, (plumbTopY + plumbBotY) * 0.5, overlayZ);
+
+          comFloorRing.position.set(comX, 0.007, 0);
+          comFloorDot.position.set(comX, 0.008, 0);
+        }
+
+        // Lever-arm horizontal bars between active load line (barX or wristX) and key joints
+        const loadLineX = s.exerciseId === 'pullup' ? 0 : pose.barCenter.x;
+        const updateLeverBar = (idx: number, jointX: number, jointY: number, active: boolean) => {
+          const span = Math.abs(loadLineX - jointX);
+          const vis = active && span > 0.015;
+          leverBars[idx].visible = vis;
+          leverJointDots[idx].visible = vis;
+          leverAxisDots[idx].visible = vis;
+          if (!vis) return;
+          const midX = (loadLineX + jointX) * 0.5;
+          const barZ = overlayZ + idx * 0.014;
+          leverBars[idx].scale.set(0.0085, span, 0.0085);
+          leverBars[idx].position.set(midX, jointY, barZ);
+          leverJointDots[idx].position.set(jointX, jointY, barZ);
+          leverAxisDots[idx].position.set(loadLineX, jointY, barZ);
+        };
+
+        if (s.exerciseId === 'squat' || s.exerciseId === 'deadlift') {
+          const l5X = THREE.MathUtils.lerp(pose.pelvisCenter.x, pose.neckBase.x, 0.18);
+          const l5Y = THREE.MathUtils.lerp(pose.pelvisCenter.y, pose.neckBase.y, 0.18);
+          updateLeverBar(0, pose.pelvisCenter.x, pose.pelvisCenter.y, true); // Hip (Emerald)
+          updateLeverBar(1, pose.knees.right.x, pose.knees.right.y, true); // Knee (Blue)
+          updateLeverBar(2, l5X, l5Y, true); // Lumbar L5/S1 (Amber)
+        } else {
+          updateLeverBar(0, pose.neckBase.x, pose.neckBase.y, true); // Shoulder (Emerald)
+          updateLeverBar(1, pose.elbows.right.x, pose.elbows.right.y, true); // Elbow (Blue)
+          updateLeverBar(2, 0, 0, false);
+        }
+      }
+
+      renderer.render(scene, camera);
+
+      if (isSoftwareGl) {
+        afterDraw(tick);
+      } else {
+        frameId = requestAnimationFrame(tick);
+      }
+    };
+
+    tick();
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(frameId);
+      resizeObserver.disconnect();
+      controls.removeEventListener('start', handleControlsStart);
+      controls.dispose();
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('click', handlePointerClick);
+      renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
+
+      primaryRig?.dispose();
+      ghostRig?.dispose();
+      steelMat.dispose();
+      padMat.dispose();
+      modifierMat.dispose();
+      appBoxGeo.dispose();
+      appCylGeo.dispose();
+      floorGeo.dispose();
+      floorMat.dispose();
+      floorTex.dispose();
+      contactGeo.dispose();
+      contactMat.dispose();
+      contactTex.dispose();
+      axisGeo.dispose();
+      axisMat.dispose();
+      primaryTrajGeo.dispose();
+      primaryTrajMat.dispose();
+      ghostTrajGeo.dispose();
+      ghostTrajMat.dispose();
+      comSphereGeo.dispose();
+      comHaloGeo.dispose();
+      comFloorRingGeo.dispose();
+      comFloorDotGeo.dispose();
+      leverEndGeo.dispose();
+      comCoreMat.dispose();
+      comAccentMat.dispose();
+      comFloorMat.dispose();
+      comPlumbMat.dispose();
+      leverMats.forEach((m) => m.dispose());
+      envRT.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  const livePose = solvePose3D(exerciseId, anthro, settings, progress);
+
+  return (
+    <div className="relative w-full h-[520px] bg-[#EFF3F8] overflow-hidden select-none">
+      {/* Dedicated Isolated WebGL Canvas Mount */}
+      <div ref={mountRef} className="w-full h-full" />
+
+      {/* Initial Atlas Load Overlay (solid surface, vanishes immediately once GPU skinning is built) */}
+      {atlasStatus === 'loading' && (
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#EFF3F8]/95 text-slate-700 gap-2">
+          <div className="text-sm font-semibold text-slate-900">
+            Caricamento Atlante Anatomico 3D ad Alta Definizione...
+          </div>
+          <div className="text-xs text-slate-500">
+            177 muscoli e tendini + 242 ossa reali (BodyParts3D) · Rigging scheletrico GPU
+          </div>
+        </div>
+      )}
+
+      {atlasStatus === 'error' && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#EFF3F8]/95 text-red-700 text-xs font-medium">
+          Impossibile caricare il modello anatomico 3D. Ricarica la pagina o usa la vista 2D.
+        </div>
+      )}
+
+      {/* WebGL Context Lost Fallback */}
+      {webglLost && (
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-slate-100/95 text-slate-700 text-xs font-medium">
+          Contesto 3D WebGL in ripristino...
+        </div>
+      )}
+
+      {/* Top-Left Live Phase, CoM Alignment, Ghost Delta & Joint Stress HUD */}
+      <div className="absolute top-3 left-4 z-10 pointer-events-none flex flex-col gap-1 max-w-[330px]">
+        <div className="bg-white/95 border border-slate-200/90 rounded-lg px-3 py-2 flex flex-col gap-0.5">
+          <div className="text-[11px] font-medium text-slate-500">
+            Atlante Anatomico 3D HD ·{' '}
+            <span className="font-mono text-slate-800">{(progress * 100).toFixed(0)}%</span>
+          </div>
+          <div className="text-xs font-semibold text-slate-900">{livePose.frame.phaseLabel}</div>
+          {showCoM && (
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-700">
+              <Crosshair className="w-3 h-3 text-emerald-600 shrink-0" aria-hidden="true" />
+              <span className="font-sans font-medium text-slate-600">CoM:</span>
+              {exerciseId === 'bench' ? (
+                <span className="font-sans font-semibold text-emerald-700">
+                  Supporto Panca (Stabile)
+                </span>
+              ) : (
+                <>
+                  <span>
+                    {livePose.frame.com.x >= 0 ? '+' : ''}
+                    {livePose.frame.com.x.toFixed(1)} cm
+                  </span>
+                  <span
+                    className={
+                      Math.abs(livePose.frame.com.x) <= 5.5
+                        ? 'text-emerald-700 font-sans font-semibold'
+                        : Math.abs(livePose.frame.com.x) <= 9.5
+                        ? 'text-amber-700 font-sans font-semibold'
+                        : 'text-red-700 font-sans font-semibold'
+                    }
+                  >
+                    (
+                    {Math.abs(livePose.frame.com.x) <= 5.5
+                      ? 'Centrato'
+                      : Math.abs(livePose.frame.com.x) <= 9.5
+                      ? 'Lieve Deriva'
+                      : 'Fuori Asse'}
+                    )
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+          {ghostDeltaSummary && (
+            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-amber-700">
+              <span className="font-sans font-semibold">vs {ghostDeltaSummary.label}:</span>
+              <span>{ghostDeltaSummary.romText}</span>
+              {ghostDeltaSummary.torsoText && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{ghostDeltaSummary.torsoText}</span>
+                </>
+              )}
+            </div>
+          )}
+          {showMuscles && displayMode !== 'skeleton' && (
+            <div className="mt-1 pt-1 border-t border-slate-200/70 flex items-center gap-1.5 text-[10px] text-slate-500">
+              <span>Riposo</span>
+              <span
+                className="inline-block w-24 h-1.5 rounded-full shrink-0"
+                style={{
+                  background:
+                    'linear-gradient(90deg, #8D6A62 0%, #D89A28 32%, #F97316 58%, #DC2626 82%, #FF143C 100%)',
+                }}
+                aria-hidden="true"
+              />
+              <span className="font-semibold text-red-700">Picco</span>
+            </div>
+          )}
+        </div>
+
+        {/* Explicit Joint Stress / Technical Fault Alert (icon + clear label, never color-only) */}
+        {livePose.frame.jointStress && (
+          <div
+            className={`rounded-lg border px-3 py-2 flex items-start gap-2 ${
+              livePose.frame.jointStress.level === 'high'
+                ? 'bg-red-50/96 border-red-300 text-red-900'
+                : 'bg-amber-50/96 border-amber-300 text-amber-900'
+            }`}
+          >
+            <AlertTriangle
+              className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                livePose.frame.jointStress.level === 'high' ? 'text-red-600' : 'text-amber-600'
+              }`}
+              aria-hidden="true"
+            />
+            <div className="flex flex-col gap-0.5 text-[11px] leading-snug">
+              <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                <span>{livePose.frame.jointStress.faultLabel}</span>
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/90 border border-current/20">
+                  {livePose.frame.jointStress.stressDeltaLabel}
+                </span>
+              </div>
+              <div className="text-[10px] opacity-90">{livePose.frame.jointStress.note}</div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Top-Right Secondary Row: Anatomical Layer Mode (Écorché / X-Ray / Scheletro) */}
+      <div className="absolute top-12 right-4 z-10 flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-lg shadow-xs">
+        <span className="inline-flex items-center gap-1 px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+          <Layers className="w-3 h-3" aria-hidden="true" />
+          Strato:
+        </span>
+        {(
+          [
+            { id: 'ecorche', label: 'Écorché' },
+            { id: 'xray', label: 'X-Ray' },
+            { id: 'skeleton', label: 'Scheletro' },
+          ] as { id: AnatomyDisplayMode; label: string }[]
+        ).map((mode) => (
+          <button
+            key={mode.id}
+            type="button"
+            onClick={() => setDisplayMode(mode.id)}
+            className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              displayMode === mode.id
+                ? 'bg-red-700 text-white'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            {mode.label}
+          </button>
+        ))}
+      </div>
+
+      {/* Bottom-Left Compact Joint Angle & Lever-Arm Telemetry Strip */}
+      <div className="absolute bottom-3 left-4 z-10 pointer-events-none flex flex-col items-start gap-1.5 max-w-[54%]">
+        {showCoM && livePose.frame.torques.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            {livePose.frame.torques.map((tq) => {
+              const shortJoint =
+                tq.label.split(' ')[0] === 'Lombare' ? 'L5/S1' : tq.label.split(' ')[0];
+              return (
+                <div
+                  key={tq.id}
+                  className="bg-white/95 border border-slate-200/90 text-slate-800 rounded-md px-2 py-0.5 flex items-center gap-1 text-[10px] whitespace-nowrap"
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: tq.color }}
+                    aria-hidden="true"
+                  />
+                  <span className="text-slate-500">{shortJoint}:</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    {tq.momentArmCm.toFixed(1)} cm
+                  </span>
+                  <span className="text-slate-400">·</span>
+                  <span className="font-mono font-semibold tabular-nums text-slate-900">
+                    {tq.torqueNm.toFixed(0)} Nm
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {showAngles && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {livePose.frame.angles.map((ang) => (
+              <div
+                key={ang.id}
+                className="bg-slate-900/92 text-white rounded-md px-2 py-1 flex items-center gap-1.5 text-[11px]"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: ang.color }}
+                  aria-hidden="true"
+                />
+                <span className="text-slate-300">{ang.label.split(' ')[0]}:</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {ang.degrees.toFixed(0)}°
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="text-[10px] text-slate-500 bg-white/88 px-2 py-0.5 rounded border border-slate-200/70">
+          BodyParts3D © DBCLS (CC BY-SA 2.1 JP) · 177 muscoli + 242 ossa
+        </div>
+      </div>
+
+      {/* Bottom-Right Camera 360° Preset Selector */}
+      <div className="absolute bottom-3 right-4 z-10 flex flex-col items-end gap-1.5">
+        <div className="flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-lg shadow-xs">
+          <span className="inline-flex items-center gap-1 px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
+            <Compass className="w-3 h-3" aria-hidden="true" />
+            Camera:
+          </span>
+          {(
+            [
+              { id: 'hero', label: '3/4' },
+              { id: 'side', label: 'Laterale' },
+              { id: 'front', label: 'Frontale' },
+              { id: 'back', label: 'Retro' },
+              { id: 'top', label: 'Alto' },
+            ] as { id: CameraPresetId; label: string }[]
+          ).map((cam) => (
+            <button
+              key={cam.id}
+              type="button"
+              onClick={() => triggerPreset(cam.id)}
+              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                activePreset === cam.id
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+              }`}
+            >
+              {cam.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/92 border border-slate-200/80 rounded-md text-[10px] text-slate-500 pointer-events-none">
+          <RotateCw className="w-3 h-3 text-blue-600" aria-hidden="true" />
+          Trascina per ruotare 360° · Rotella per zoom · Clicca un muscolo
+        </div>
+      </div>
+    </div>
+  );
+};
