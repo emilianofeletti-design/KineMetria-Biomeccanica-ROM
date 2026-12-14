@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RotateCw, Compass, Layers, AlertTriangle, Crosshair } from 'lucide-react';
+import { Compass, AlertTriangle, Crosshair } from 'lucide-react';
 import {
   AnatomyAtlasRig,
   AnatomyDisplayMode,
@@ -24,6 +24,7 @@ interface Mannequin3DViewportProps {
   ghostSettings: ExerciseSettings | null;
   progress: number;
   muscles: MuscleInfo[];
+  displayMode: AnatomyDisplayMode;
   showMuscles: boolean;
   showPath: boolean;
   showAngles: boolean;
@@ -45,12 +46,12 @@ function createMetricFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = '#EAEFF5';
+    ctx.fillStyle = '#EEF2F7';
     ctx.fillRect(0, 0, size, size);
 
     // Subtle 25cm subdivision lines (tile represents 1m x 1m)
-    ctx.strokeStyle = '#DAE2EC';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#E1E7F0';
+    ctx.lineWidth = 1.5;
     const step = size / 4;
     for (let i = 0; i <= 4; i++) {
       const p = i * step;
@@ -64,9 +65,9 @@ function createMetricFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
       ctx.stroke();
     }
 
-    // Major 1m border accent
-    ctx.strokeStyle = '#BFCBD9';
-    ctx.lineWidth = 4;
+    // Refined 1m calibration major gridline
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 3;
     ctx.strokeRect(0, 0, size, size);
   }
   const tex = new THREE.CanvasTexture(canvas);
@@ -159,6 +160,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   ghostSettings,
   progress,
   muscles,
+  displayMode,
   showMuscles,
   showPath,
   showAngles,
@@ -169,7 +171,6 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [activePreset, setActivePreset] = useState<CameraPresetId>('hero');
-  const [displayMode, setDisplayMode] = useState<AnatomyDisplayMode>('ecorche');
   const [atlasStatus, setAtlasStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [webglLost, setWebglLost] = useState(false);
 
@@ -250,8 +251,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     const height = Math.max(380, container.clientHeight);
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#EFF3F8');
-    scene.fog = new THREE.Fog('#EFF3F8', 6.8, 16);
+    scene.background = new THREE.Color('#F1F5F9');
+    scene.fog = new THREE.Fog('#F1F5F9', 7.2, 16.5);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40);
     const initCam = getCameraPresetVectors('hero', stateRef.current.exerciseId);
@@ -983,25 +984,29 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   const livePose = solvePose3D(exerciseId, anthro, settings, progress);
 
   return (
-    <div className="relative w-full h-[520px] bg-[#EFF3F8] overflow-hidden select-none">
+    <div className="relative w-full h-[540px] lg:h-[580px] bg-[#F1F5F9] overflow-hidden select-none">
       {/* Dedicated Isolated WebGL Canvas Mount */}
-      <div ref={mountRef} className="w-full h-full" />
+      <div
+        ref={mountRef}
+        className="w-full h-full"
+        title="Trascina per ruotare a 360° · Rotellina per zoom · Clicca un muscolo per ispezionarlo"
+      />
 
-      {/* Initial Atlas Load Overlay (solid surface, vanishes immediately once GPU skinning is built) */}
+      {/* Initial Atlas Load Overlay */}
       {atlasStatus === 'loading' && (
-        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#EFF3F8]/95 text-slate-700 gap-2">
+        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-[#F1F5F9]/95 text-slate-700 gap-2">
           <div className="text-sm font-semibold text-slate-900">
-            Caricamento Atlante Anatomico 3D ad Alta Definizione...
+            Caricamento Atlante Anatomico 3D...
           </div>
           <div className="text-xs text-slate-500">
-            177 muscoli e tendini + 242 ossa reali (BodyParts3D) · Rigging scheletrico GPU
+            177 muscoli e tendini + 242 ossa (BodyParts3D)
           </div>
         </div>
       )}
 
       {atlasStatus === 'error' && (
-        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#EFF3F8]/95 text-red-700 text-xs font-medium">
-          Impossibile caricare il modello anatomico 3D. Ricarica la pagina o usa la vista 2D.
+        <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#F1F5F9]/95 text-red-700 text-xs font-medium px-6 text-center">
+          Impossibile caricare il modello anatomico 3D. Ricarica la pagina o seleziona la vista 2D.
         </div>
       )}
 
@@ -1012,51 +1017,49 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         </div>
       )}
 
-      {/* Top-Left Live Phase, CoM Alignment, Ghost Delta & Joint Stress HUD */}
-      <div className="absolute top-3 left-4 z-10 pointer-events-none flex flex-col gap-1 max-w-[330px]">
-        <div className="bg-white/95 border border-slate-200/90 rounded-lg px-3 py-2 flex flex-col gap-0.5">
-          <div className="text-[11px] font-medium text-slate-500">
-            Atlante Anatomico 3D HD ·{' '}
-            <span className="font-mono text-slate-800">{(progress * 100).toFixed(0)}%</span>
-          </div>
-          <div className="text-xs font-semibold text-slate-900">{livePose.frame.phaseLabel}</div>
-          {showCoM && (
-            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-700">
-              <Crosshair className="w-3 h-3 text-emerald-600 shrink-0" aria-hidden="true" />
-              <span className="font-sans font-medium text-slate-600">CoM:</span>
-              {exerciseId === 'bench' ? (
-                <span className="font-sans font-semibold text-emerald-700">
-                  Supporto Panca (Stabile)
-                </span>
-              ) : (
-                <>
-                  <span>
-                    {livePose.frame.com.x >= 0 ? '+' : ''}
-                    {livePose.frame.com.x.toFixed(1)} cm
-                  </span>
-                  <span
-                    className={
-                      Math.abs(livePose.frame.com.x) <= 5.5
-                        ? 'text-emerald-700 font-sans font-semibold'
+      {/* Top-Left Compact Phase, CoM Alignment & Active Fault HUD */}
+      <div className="absolute top-3.5 left-4 z-10 pointer-events-none flex flex-col gap-2 max-w-[320px]">
+        <div className="bg-white/90 backdrop-blur-sm border border-slate-200/80 rounded-lg px-3 py-2 flex flex-col gap-0.5">
+          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+            <span>Ciclo</span>
+            <span className="font-mono font-semibold tabular-nums text-slate-800">
+              {(progress * 100).toFixed(0)}%
+            </span>
+            {showCoM && (
+              <>
+                <span aria-hidden="true">·</span>
+                <Crosshair className="w-3 h-3 text-emerald-600 shrink-0" aria-hidden="true" />
+                {exerciseId === 'bench' ? (
+                  <span className="font-medium text-emerald-700">Panca Stabile</span>
+                ) : (
+                  <span className="font-mono tabular-nums text-slate-700">
+                    CoM {livePose.frame.com.x >= 0 ? '+' : ''}
+                    {livePose.frame.com.x.toFixed(1)} cm{' '}
+                    <span
+                      className={
+                        Math.abs(livePose.frame.com.x) <= 5.5
+                          ? 'font-sans font-semibold text-emerald-700'
+                          : Math.abs(livePose.frame.com.x) <= 9.5
+                          ? 'font-sans font-semibold text-amber-700'
+                          : 'font-sans font-semibold text-red-700'
+                      }
+                    >
+                      {Math.abs(livePose.frame.com.x) <= 5.5
+                        ? 'Centrato'
                         : Math.abs(livePose.frame.com.x) <= 9.5
-                        ? 'text-amber-700 font-sans font-semibold'
-                        : 'text-red-700 font-sans font-semibold'
-                    }
-                  >
-                    (
-                    {Math.abs(livePose.frame.com.x) <= 5.5
-                      ? 'Centrato'
-                      : Math.abs(livePose.frame.com.x) <= 9.5
-                      ? 'Lieve Deriva'
-                      : 'Fuori Asse'}
-                    )
+                        ? 'Deriva'
+                        : 'Fuori asse'}
+                    </span>
                   </span>
-                </>
-              )}
-            </div>
-          )}
+                )}
+              </>
+            )}
+          </div>
+
+          <div className="text-xs font-semibold text-slate-900">{livePose.frame.phaseLabel}</div>
+
           {ghostDeltaSummary && (
-            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-amber-700">
+            <div className="mt-0.5 pt-1 border-t border-slate-200/70 flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-amber-700">
               <span className="font-sans font-semibold">vs {ghostDeltaSummary.label}:</span>
               <span>{ghostDeltaSummary.romText}</span>
               {ghostDeltaSummary.torsoText && (
@@ -1067,29 +1070,15 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
               )}
             </div>
           )}
-          {showMuscles && displayMode !== 'skeleton' && (
-            <div className="mt-1 pt-1 border-t border-slate-200/70 flex items-center gap-1.5 text-[10px] text-slate-500">
-              <span>Riposo</span>
-              <span
-                className="inline-block w-24 h-1.5 rounded-full shrink-0"
-                style={{
-                  background:
-                    'linear-gradient(90deg, #8D6A62 0%, #D89A28 32%, #F97316 58%, #DC2626 82%, #FF143C 100%)',
-                }}
-                aria-hidden="true"
-              />
-              <span className="font-semibold text-red-700">Picco</span>
-            </div>
-          )}
         </div>
 
-        {/* Explicit Joint Stress / Technical Fault Alert (icon + clear label, never color-only) */}
+        {/* Explicit Joint Stress / Technical Fault Alert (icon + text, never color-only) */}
         {livePose.frame.jointStress && (
           <div
-            className={`rounded-lg border px-3 py-2 flex items-start gap-2 ${
+            className={`rounded-lg border px-3 py-2 flex items-start gap-2 backdrop-blur-sm ${
               livePose.frame.jointStress.level === 'high'
-                ? 'bg-red-50/96 border-red-300 text-red-900'
-                : 'bg-amber-50/96 border-amber-300 text-amber-900'
+                ? 'bg-red-50/95 border-red-300 text-red-900'
+                : 'bg-amber-50/95 border-amber-300 text-amber-900'
             }`}
           >
             <AlertTriangle
@@ -1101,7 +1090,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
             <div className="flex flex-col gap-0.5 text-[11px] leading-snug">
               <div className="font-semibold flex flex-wrap items-center gap-1.5">
                 <span>{livePose.frame.jointStress.faultLabel}</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white/90 border border-current/20">
+                <span aria-hidden="true">·</span>
+                <span className="font-mono text-[10px]">
                   {livePose.frame.jointStress.stressDeltaLabel}
                 </span>
               </div>
@@ -1111,95 +1101,80 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         )}
       </div>
 
-      {/* Top-Right Secondary Row: Anatomical Layer Mode (Écorché / X-Ray / Scheletro) */}
-      <div className="absolute top-12 right-4 z-10 flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-lg shadow-xs">
-        <span className="inline-flex items-center gap-1 px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
-          <Layers className="w-3 h-3" aria-hidden="true" />
-          Strato:
-        </span>
-        {(
-          [
-            { id: 'ecorche', label: 'Écorché' },
-            { id: 'xray', label: 'X-Ray' },
-            { id: 'skeleton', label: 'Scheletro' },
-          ] as { id: AnatomyDisplayMode; label: string }[]
-        ).map((mode) => (
-          <button
-            key={mode.id}
-            type="button"
-            onClick={() => setDisplayMode(mode.id)}
-            className={`px-2 py-0.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-              displayMode === mode.id
-                ? 'bg-red-700 text-white'
-                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
-            }`}
-          >
-            {mode.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Bottom-Left Compact Joint Angle & Lever-Arm Telemetry Strip */}
-      <div className="absolute bottom-3 left-4 z-10 pointer-events-none flex flex-col items-start gap-1.5 max-w-[54%]">
-        {showCoM && livePose.frame.torques.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1">
-            {livePose.frame.torques.map((tq) => {
-              const shortJoint =
-                tq.label.split(' ')[0] === 'Lombare' ? 'L5/S1' : tq.label.split(' ')[0];
-              return (
-                <div
-                  key={tq.id}
-                  className="bg-white/95 border border-slate-200/90 text-slate-800 rounded-md px-2 py-0.5 flex items-center gap-1 text-[10px] whitespace-nowrap"
-                >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: tq.color }}
-                    aria-hidden="true"
-                  />
-                  <span className="text-slate-500">{shortJoint}:</span>
-                  <span className="font-mono font-semibold tabular-nums">
-                    {tq.momentArmCm.toFixed(1)} cm
+      {/* Bottom-Left Unified Readout Bar (Angles, Levers & Attribution) */}
+      <div className="absolute bottom-3.5 left-4 z-10 pointer-events-none flex flex-col items-start gap-1.5 max-w-[58%]">
+        {(showAngles || showMuscles || (showCoM && livePose.frame.torques.length > 0)) && (
+          <div className="bg-white/90 backdrop-blur-sm border border-slate-200/80 rounded-lg px-3 py-1.5 flex flex-col gap-1">
+            {showAngles && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]">
+                {livePose.frame.angles.map((ang) => (
+                  <span key={ang.id} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                    <span
+                      className="w-2 h-0.5 rounded-full shrink-0"
+                      style={{ backgroundColor: ang.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-slate-500">{ang.label.split(' ')[0]}</span>
+                    <span className="font-mono font-semibold tabular-nums text-slate-900">
+                      {ang.degrees.toFixed(0)}°
+                    </span>
                   </span>
-                  <span className="text-slate-400">·</span>
-                  <span className="font-mono font-semibold tabular-nums text-slate-900">
-                    {tq.torqueNm.toFixed(0)} Nm
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-        {showAngles && (
-          <div className="flex flex-wrap items-center gap-1.5">
-            {livePose.frame.angles.map((ang) => (
-              <div
-                key={ang.id}
-                className="bg-slate-900/92 text-white rounded-md px-2 py-1 flex items-center gap-1.5 text-[11px]"
-              >
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: ang.color }}
-                  aria-hidden="true"
-                />
-                <span className="text-slate-300">{ang.label.split(' ')[0]}:</span>
-                <span className="font-mono font-semibold tabular-nums">
-                  {ang.degrees.toFixed(0)}°
+                ))}
+              </div>
+            )}
+            {showCoM && livePose.frame.torques.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-600">
+                {livePose.frame.torques.map((tq) => {
+                  const shortJoint =
+                    tq.label.split(' ')[0] === 'Lombare' ? 'L5/S1' : tq.label.split(' ')[0];
+                  return (
+                    <span key={tq.id} className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <span
+                        className="w-2 h-0.5 rounded-full shrink-0"
+                        style={{ backgroundColor: tq.color }}
+                        aria-hidden="true"
+                      />
+                      <span className="text-slate-500">{shortJoint}</span>
+                      <span className="font-mono font-medium tabular-nums text-slate-800">
+                        {tq.momentArmCm.toFixed(1)} cm · {tq.torqueNm.toFixed(0)} Nm
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+            {showMuscles && (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-600 pt-0.5 border-t border-slate-200/60">
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0" aria-hidden="true" />
+                  Protagonisti
+                </span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-[#F57612] shrink-0" aria-hidden="true" />
+                  Sinergici
+                </span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-[#0284C7] shrink-0" aria-hidden="true" />
+                  Stabilizzatori
+                </span>
+                <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="w-2 h-2 rounded-full bg-[#78716C] shrink-0" aria-hidden="true" />
+                  Inattivi
                 </span>
               </div>
-            ))}
+            )}
           </div>
         )}
-        <div className="text-[10px] text-slate-500 bg-white/88 px-2 py-0.5 rounded border border-slate-200/70">
-          BodyParts3D © DBCLS (CC BY-SA 2.1 JP) · 177 muscoli + 242 ossa
+        <div className="text-[10px] text-slate-400 px-0.5">
+          BodyParts3D © DBCLS · Trascina per ruotare 360° · Clicca un muscolo
         </div>
       </div>
 
-      {/* Bottom-Right Camera 360° Preset Selector */}
-      <div className="absolute bottom-3 right-4 z-10 flex flex-col items-end gap-1.5">
-        <div className="flex items-center gap-1 p-1 bg-white/95 border border-slate-200 rounded-lg shadow-xs">
-          <span className="inline-flex items-center gap-1 px-1.5 text-[10px] font-medium text-slate-500 whitespace-nowrap">
-            <Compass className="w-3 h-3" aria-hidden="true" />
-            Camera:
+      {/* Bottom-Right Camera 360° Preset Dock */}
+      <div className="absolute bottom-3.5 right-4 z-10">
+        <div className="flex items-center gap-0.5 p-1 bg-white/92 backdrop-blur-sm border border-slate-200/90 rounded-lg shadow-xs">
+          <span className="inline-flex items-center gap-1 px-1.5 text-[11px] font-medium text-slate-500 whitespace-nowrap">
+            <Compass className="w-3.5 h-3.5" aria-hidden="true" />
           </span>
           {(
             [
@@ -1214,7 +1189,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
               key={cam.id}
               type="button"
               onClick={() => triggerPreset(cam.id)}
-              className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 activePreset === cam.id
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -1223,11 +1198,6 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
               {cam.label}
             </button>
           ))}
-        </div>
-
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white/92 border border-slate-200/80 rounded-md text-[10px] text-slate-500 pointer-events-none">
-          <RotateCw className="w-3 h-3 text-blue-600" aria-hidden="true" />
-          Trascina per ruotare 360° · Rotella per zoom · Clicca un muscolo
         </div>
       </div>
     </div>

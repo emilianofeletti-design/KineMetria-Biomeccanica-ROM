@@ -7,13 +7,17 @@ import {
 } from './types';
 
 export type MuscleRole = 'prime' | 'synergist' | 'stabilizer';
+export type MuscleVisualRole = MuscleRole | 'inactive';
 export type MuscleCategory = 'primary' | 'secondary';
+
+export const INACTIVE_ACTIVATION_THRESHOLD = 0.18;
 
 export interface MuscleInfo {
   id: string;
   name: string;
   latinName: string;
   role: MuscleRole;
+  visualRole: MuscleVisualRole;
   roleLabel: string;
   category: MuscleCategory;
   activation: number; // 0.0 to 1.0
@@ -31,65 +35,98 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function lerpRgb(
+  c1: [number, number, number],
+  c2: [number, number, number],
+  t: number
+): string {
+  const k = clamp(t, 0, 1);
+  const r = Math.round(lerp(c1[0], c2[0], k));
+  const g = Math.round(lerp(c1[1], c2[1], k));
+  const b = Math.round(lerp(c1[2], c2[2], k));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
 /**
- * Returns dynamic RGB/Hex color based on muscle activation percentage [0.0 - 1.0].
- * Unified Biomechanical Thermal-Anatomical Scale (matches 3D Écorché tissue illumination):
- * 0-20%: Rest Tissue (#8F6A62) -> 20-45%: Warm Amber-Gold (#D89A28) -> 45-70%: Vivid Orange (#F97316)
- * -> 70-88%: Crimson Red (#DC2626) -> 88-100%: Incandescent Scarlet (#FF143C)
+ * Returns dynamic RGB/Hex color differentiated by kinesiological role + activation [0.0 - 1.0]:
+ * - Inactive (< 18%): Calm muted neutral slate-taupe (no glow)
+ * - Protagonista (prime): Warm Coral-Crimson -> Deep Crimson -> Incandescent Scarlet
+ * - Sinergico (synergist): Burnished Gold-Amber -> Vivid Orange -> Deep Tangerine
+ * - Stabilizzatore (stabilizer): Cool Teal -> Electric Cyan-Blue -> Luminous Azure
  */
-export function getActivationColor(activation: number): { fill: string; stroke: string; glow: string } {
+export function getActivationColor(
+  activation: number,
+  role: MuscleRole = 'prime'
+): { fill: string; stroke: string; glow: string; visualRole: MuscleVisualRole } {
   const a = clamp(activation, 0, 1);
-  if (a < 0.22) {
-    const t = a / 0.22;
-    const r = Math.round(lerp(132, 165, t));
-    const g = Math.round(lerp(108, 126, t));
-    const b = Math.round(lerp(102, 88, t));
+
+  if (a < INACTIVE_ACTIVATION_THRESHOLD) {
+    const t = a / INACTIVE_ACTIVATION_THRESHOLD;
     return {
-      fill: `rgb(${r}, ${g}, ${b})`,
-      stroke: `rgb(${Math.min(255, r + 30)}, ${Math.min(255, g + 26)}, ${Math.min(255, b + 22)})`,
-      glow: 'rgba(165, 126, 88, 0.22)',
-    };
-  } else if (a < 0.48) {
-    const t = (a - 0.22) / 0.26;
-    const r = Math.round(lerp(185, 224, t));
-    const g = Math.round(lerp(136, 152, t));
-    const b = Math.round(lerp(56, 26, t));
-    return {
-      fill: `rgb(${r}, ${g}, ${b})`,
-      stroke: '#FDE68A',
-      glow: 'rgba(224, 152, 26, 0.42)',
-    };
-  } else if (a < 0.72) {
-    const t = (a - 0.48) / 0.24;
-    const r = Math.round(lerp(224, 245, t));
-    const g = Math.round(lerp(152, 92, t));
-    const b = Math.round(lerp(26, 16, t));
-    return {
-      fill: `rgb(${r}, ${g}, ${b})`,
-      stroke: '#FDBA74',
-      glow: 'rgba(245, 92, 16, 0.58)',
-    };
-  } else if (a < 0.88) {
-    const t = (a - 0.72) / 0.16;
-    const r = Math.round(lerp(245, 225, t));
-    const g = Math.round(lerp(92, 29, t));
-    const b = Math.round(lerp(16, 36, t));
-    return {
-      fill: `rgb(${r}, ${g}, ${b})`,
-      stroke: '#FCA5A5',
-      glow: 'rgba(225, 29, 36, 0.75)',
-    };
-  } else {
-    const t = (a - 0.88) / 0.12;
-    const r = Math.round(lerp(225, 255, t));
-    const g = Math.round(lerp(29, 20, t));
-    const b = Math.round(lerp(36, 62, t));
-    return {
-      fill: `rgb(${r}, ${g}, ${b})`,
-      stroke: '#FFE4E6',
-      glow: 'rgba(255, 20, 62, 0.92)',
+      fill: lerpRgb([118, 108, 106], [140, 128, 125], t),
+      stroke: 'rgb(162, 152, 148)',
+      glow: 'rgba(120, 113, 108, 0.14)',
+      visualRole: 'inactive',
     };
   }
+
+  const intensity = clamp((a - INACTIVE_ACTIVATION_THRESHOLD) / (1 - INACTIVE_ACTIVATION_THRESHOLD), 0, 1);
+
+  if (role === 'prime') {
+    if (intensity < 0.52) {
+      const t = intensity / 0.52;
+      return {
+        fill: lerpRgb([214, 58, 58], [220, 38, 38], t),
+        stroke: '#FCA5A5',
+        glow: 'rgba(220, 38, 38, 0.58)',
+        visualRole: 'prime',
+      };
+    }
+    const t = (intensity - 0.52) / 0.48;
+    return {
+      fill: lerpRgb([220, 38, 38], [255, 20, 56], t),
+      stroke: '#FFE4E6',
+      glow: 'rgba(255, 20, 56, 0.90)',
+      visualRole: 'prime',
+    };
+  }
+
+  if (role === 'synergist') {
+    if (intensity < 0.55) {
+      const t = intensity / 0.55;
+      return {
+        fill: lerpRgb([217, 148, 28], [245, 118, 18], t),
+        stroke: '#FDE68A',
+        glow: 'rgba(245, 130, 18, 0.52)',
+        visualRole: 'synergist',
+      };
+    }
+    const t = (intensity - 0.55) / 0.45;
+    return {
+      fill: lerpRgb([245, 118, 18], [234, 88, 12], t),
+      stroke: '#FED7AA',
+      glow: 'rgba(234, 88, 12, 0.78)',
+      visualRole: 'synergist',
+    };
+  }
+
+  // Stabilizer scale: Cool Teal -> Electric Cyan-Blue -> Bright Azure
+  if (intensity < 0.55) {
+    const t = intensity / 0.55;
+    return {
+      fill: lerpRgb([20, 136, 152], [2, 132, 199], t),
+      stroke: '#A5F3FC',
+      glow: 'rgba(14, 165, 233, 0.48)',
+      visualRole: 'stabilizer',
+    };
+  }
+  const t = (intensity - 0.55) / 0.45;
+  return {
+    fill: lerpRgb([2, 132, 199], [14, 165, 233], t),
+    stroke: '#BAE6FD',
+    glow: 'rgba(14, 165, 233, 0.74)',
+    visualRole: 'stabilizer',
+  };
 }
 
 /**
@@ -120,19 +157,22 @@ export function calculateMuscleActivations(
     category: MuscleCategory = 'primary'
   ) => {
     const act = clamp(rawActivation, 0.08, 0.99);
-    const { fill, stroke, glow } = getActivationColor(act);
-    const roleLabel =
+    const { fill, stroke, glow, visualRole } = getActivationColor(act, role);
+    const baseRoleName =
       role === 'prime'
-        ? 'Agonista Primario'
+        ? 'Protagonista'
         : role === 'synergist'
         ? 'Sinergico'
         : 'Stabilizzatore';
+    const roleLabel =
+      visualRole === 'inactive' ? `Inattivo (${baseRoleName})` : baseRoleName;
 
     result.push({
       id,
       name,
       latinName,
       role,
+      visualRole,
       roleLabel,
       category,
       activation: act,
@@ -325,13 +365,19 @@ export function calculateMuscleActivations(
       const rhomboidAct = (0.22 + 0.34 * depth) * archBoost;
       // 4) Biceps Brachii (long head dynamic humeral head stabilizer during eccentric)
       const bicepsAct = (0.14 + 0.28 * depth) * (isConcentric ? 0.88 : 1.18);
-      // 5) Obliques & Core + Leg Drive (Glutes, Quads, Abductors, Hip Flexors)
+      // 5) Obliques & Core + Dynamic Leg Drive (Glutes, Quads, Abductors, Adductors)
       const obliqueAct = (0.16 + 0.28 * depth) * archBoost;
-      const erectorAct = (0.14 + 0.26 * depth) * (settings.benchArch === 'high' ? 1.45 : settings.benchArch === 'moderate' ? 1.05 : 0.65);
-      const stanceWide = clamp(((settings.benchStanceWidthCm || 56) - 44) / 36, -0.3, 1.0);
-      const gluteLegDrive = (0.16 + 0.26 * depth) * archBoost;
-      const quadLegDrive = (0.14 + 0.24 * depth) * (1 - stanceWide * 0.12) * archBoost;
-      const abductorLegDrive = (0.12 + 0.22 * depth) * (1 + stanceWide * 0.28);
+      const erectorAct =
+        (0.14 + 0.28 * depth) *
+        (settings.benchArch === 'high' ? 1.48 : settings.benchArch === 'moderate' ? 1.06 : 0.65);
+      const benchStanceNorm = clamp(((settings.benchStanceWidthCm || 56) - 32) / 52, 0, 1);
+      const benchFootExtNorm = clamp((clamp(settings.footAngleDeg ?? 18, -15, 45) + 15) / 60, 0, 1);
+      const legDriveBase = (0.16 + 0.34 * depth) * archBoost * (isConcentric ? 1.12 : 0.92);
+      const gluteLegDrive = legDriveBase * (0.86 + 0.34 * benchStanceNorm + 0.14 * benchFootExtNorm);
+      const quadLegDrive = legDriveBase * (1.24 - 0.38 * benchStanceNorm);
+      const abductorLegDrive =
+        legDriveBase * (0.68 + 0.48 * benchStanceNorm + 0.24 * benchFootExtNorm);
+      const adductorLegDrive = legDriveBase * (0.52 + 0.56 * benchStanceNorm);
 
       // Primary movers
       add('pectorals', 'Gran Pettorale', 'Pectoralis Major', gripNorm < 0.28 ? 'synergist' : 'prime', pecAct, 'primary');
@@ -350,6 +396,7 @@ export function calculateMuscleActivations(
       add('gluteus', 'Glutei (Leg Drive)', 'Gluteus Maximus', 'stabilizer', gluteLegDrive, 'secondary');
       add('quadriceps', 'Quadricipiti (Leg Drive)', 'Quadriceps Femoris', 'stabilizer', quadLegDrive, 'secondary');
       add('abductors', 'Abduttori Anca (Spinta Piedi)', 'Gluteus Medius & TFL', 'stabilizer', abductorLegDrive, 'secondary');
+      add('adductors', 'Adduttori (Stabilità Leg Drive)', 'Adductor Magnus & Longus', 'stabilizer', adductorLegDrive, 'secondary');
       break;
     }
 
@@ -560,39 +607,52 @@ export function calculateMuscleActivations(
     case 'pullup': {
       const isPulling = p >= 0.02 && p <= 0.52;
       const pullBoost = isPulling ? 1.12 : 0.82;
-      const pullDrive = Math.pow(depth, 0.85);
+      const elbowDeg = frame.metrics.elbowAngleDeg ?? 120;
+      const shoulderDeg = frame.metrics.shoulderAngleDeg ?? 110;
+
+      // Actual 3D joint closures measured from the kinematic solver
+      const shoulderExtensionFrac = clamp((172 - shoulderDeg) / 135, 0, 1);
+      const elbowFlexFrac = clamp((172 - elbowDeg) / 138, 0, 1);
+      const pullDrive = Math.pow(
+        clamp(0.42 * depth + 0.58 * Math.max(shoulderExtensionFrac, elbowFlexFrac), 0, 1),
+        0.88
+      );
+
       const gripCm = clamp(settings.pullupGripWidthCm || 54, 34, 88);
       const gripNorm = clamp((gripCm - 36) / 48, 0, 1);
       const loadBoost = 1 + clamp((settings.pullupAddedKg || 0) / 80, 0, 0.16);
 
-      const faultLatMod = fault === 'neck_poke' ? 0.68 : fault === 'kipping_swing' ? 0.82 : 1.0;
-      const faultTrapBoost = fault === 'neck_poke' ? 1.38 : 1.0;
-      const wideLatBoost = lerp(0.74, 1.22, gripNorm) * faultLatMod;
-      const narrowBicepBoost = lerp(1.26, 0.62, gripNorm);
-      const scapularGripBoost = lerp(0.76, 1.18, gripNorm) * faultTrapBoost;
+      const faultLatMod = fault === 'neck_poke' ? 0.66 : fault === 'kipping_swing' ? 0.82 : 1.0;
+      const faultTrapBoost = fault === 'neck_poke' ? 1.42 : 1.0;
+      const wideLatBoost = lerp(0.84, 1.16, gripNorm) * faultLatMod;
+      const narrowBicepBoost = lerp(1.18, 0.72, gripNorm);
+      const scapularGripBoost = lerp(0.78, 1.16, gripNorm) * faultTrapBoost;
 
-      const latAct = (0.18 + 0.72 * pullDrive) * wideLatBoost * pullBoost * loadBoost;
-      const bicepsAct = (0.12 + 0.66 * pullDrive) * narrowBicepBoost * pullBoost * loadBoost;
+      const latDrive = 0.55 * pullDrive + 0.45 * shoulderExtensionFrac;
+      const armDrive = 0.45 * pullDrive + 0.55 * elbowFlexFrac;
+
+      const latAct = (0.16 + 0.74 * latDrive) * wideLatBoost * pullBoost * loadBoost;
+      const bicepsAct = (0.12 + 0.66 * armDrive) * narrowBicepBoost * pullBoost * loadBoost;
       // Pronated pull-ups recruit Brachialis & Brachioradialis strongly!
       const brachialisAct =
-        (0.16 + 0.7 * pullDrive) * lerp(1.18, 0.82, gripNorm) * pullBoost * loadBoost;
-      const trapAct = (0.16 + 0.6 * pullDrive) * scapularGripBoost * pullBoost;
+        (0.15 + 0.70 * armDrive) * lerp(1.14, 0.84, gripNorm) * pullBoost * loadBoost;
+      const trapAct = (0.15 + 0.60 * pullDrive) * scapularGripBoost * pullBoost;
       const rhomboidAct =
-        (0.18 + 0.64 * pullDrive) *
-        lerp(0.84, 1.18, gripNorm) *
-        (fault === 'neck_poke' ? 0.76 : 1.08) *
+        (0.16 + 0.64 * pullDrive) *
+        lerp(0.84, 1.16, gripNorm) *
+        (fault === 'neck_poke' ? 0.74 : 1.08) *
         pullBoost;
-      const postDeltAct = (0.12 + 0.52 * pullDrive) * lerp(0.86, 1.14, gripNorm) * pullBoost;
-      const foreAct = (0.28 + 0.36 * pullDrive) * lerp(1.14, 0.94, gripNorm) * loadBoost;
+      const postDeltAct = (0.12 + 0.52 * latDrive) * lerp(0.86, 1.14, gripNorm) * pullBoost;
+      const foreAct = (0.28 + 0.36 * pullDrive) * lerp(1.12, 0.94, gripNorm) * loadBoost;
       const coreAct = (0.18 + 0.34 * pullDrive) * (fault === 'kipping_swing' ? 1.38 : 1.0);
 
       // Secondary & Deep Stabilizers in Pull-up:
       // 1) Rotator Cuff (Infraspinatus, Subscapularis, Teres Minor): high shoulder stability
       const rotatorCuffAct =
-        (0.2 + 0.48 * pullDrive) * (fault === 'neck_poke' ? 1.28 : 1.0) * pullBoost;
+        (0.2 + 0.48 * pullDrive) * (fault === 'neck_poke' ? 1.32 : 1.0) * pullBoost;
       // 2) Pec Minor / Serratus & Lower Pec (scapular depression & humeral adduction assist)
       const serratusAct = (0.16 + 0.38 * pullDrive) * pullBoost;
-      const pecAssistAct = (0.12 + 0.32 * pullDrive) * lerp(1.18, 0.85, gripNorm) * pullBoost;
+      const pecAssistAct = (0.12 + 0.32 * latDrive) * lerp(1.16, 0.85, gripNorm) * pullBoost;
       // 3) Hip Flexors (Iliopsoas) & Obliques: holding straight forward leg pendulum counterweight!
       const hipFlexorAct =
         (0.14 + 0.4 * pullDrive) * (fault === 'kipping_swing' ? 1.48 : 1.08);
@@ -601,10 +661,10 @@ export function calculateMuscleActivations(
       const adductorAct = 0.14 + 0.24 * pullDrive;
       const neckAct = (0.14 + 0.26 * pullDrive) * (fault === 'neck_poke' ? 1.75 : 0.92);
 
-      // Primary movers
-      add('lats', 'Gran Dorsale & Grande Rotondo', 'Latissimus Dorsi & Teres Major', gripNorm < 0.25 || fault === 'neck_poke' ? 'synergist' : 'prime', latAct, 'primary');
+      // Primary movers (Gran Dorsale is always prime in clean pronated pull-ups across grips; neck_poke degrades lat leadership)
+      add('lats', 'Gran Dorsale & Grande Rotondo', 'Latissimus Dorsi & Teres Major', fault === 'neck_poke' ? 'synergist' : 'prime', latAct, 'primary');
       add('brachialis', 'Brachiale & Brachioradiale', 'Brachialis & Brachioradialis', 'prime', brachialisAct, 'primary');
-      add('biceps', 'Bicipite Brachiale', 'Biceps Brachii', gripNorm > 0.7 ? 'synergist' : 'prime', bicepsAct, 'primary');
+      add('biceps', 'Bicipite Brachiale', 'Biceps Brachii', gripNorm > 0.65 ? 'synergist' : 'prime', bicepsAct, 'primary');
       add('rhomboids', 'Romboidi (Adduzione Scapole)', 'Rhomboideus Major/Minor', 'synergist', rhomboidAct, 'primary');
       add('trapezius', 'Trapezio Inferiore/Medio', 'Trapezius', 'synergist', trapAct, 'primary');
       add('deltoids', 'Deltoide Posteriore', 'Deltoideus Pars Spinalis', 'synergist', postDeltAct, 'primary');

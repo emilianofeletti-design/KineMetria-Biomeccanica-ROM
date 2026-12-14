@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, Ruler, SlidersHorizontal } from 'lucide-react';
 import { buildBiomechanicalProfile } from './biomechanics/advisor';
 import {
   ALL_EXERCISES,
@@ -18,15 +18,29 @@ import {
 } from './biomechanics/types';
 import { AnthropometryPanel } from './components/AnthropometryPanel';
 import { BiomechanicalAdvisor } from './components/BiomechanicalAdvisor';
+import {
+  ExerciseSetupPanel,
+  getGhostOptions,
+} from './components/ExerciseSetupPanel';
 import { MannequinStage } from './components/MannequinStage';
 import { MuscleActivationPanel } from './components/MuscleActivationPanel';
 import { TelemetryCharts } from './components/TelemetryCharts';
+
+type InspectorTab = 'setup' | 'anthro';
 
 export default function App() {
   const [anthro, setAnthro] = useState<Anthropometrics>(DEFAULT_ANTHROPOMETRICS);
   const [settings, setSettings] = useState<ExerciseSettings>(DEFAULT_SETTINGS);
   const [exerciseId, setExerciseId] = useState<ExerciseId>('squat');
-  const [progress, setProgress] = useState<number>(0.5); // start at peak inversion so user immediately sees angles
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('setup');
+  const [ghostIdByExercise, setGhostIdByExercise] = useState<Record<ExerciseId, string>>({
+    squat: 'none',
+    bench: 'none',
+    deadlift: 'none',
+    ohp: 'none',
+    pullup: 'none',
+  });
+  const [progress, setProgress] = useState<number>(0.5);
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [speed, setSpeed] = useState<number>(1);
   const [highlightedMuscleId, setHighlightedMuscleId] = useState<string | null>(null);
@@ -40,7 +54,6 @@ export default function App() {
     const tick = (now: number) => {
       const dt = (now - lastTime) / 1000;
       lastTime = now;
-      // Full rep cycle takes ~3.2s at 1x speed
       const delta = (dt * speed) / 3.2;
       setProgress((prev) => (prev + delta) % 1);
       rafId = requestAnimationFrame(tick);
@@ -49,6 +62,33 @@ export default function App() {
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, speed]);
+
+  // Keyboard playback shortcuts: Space = Play/Pause, Left/Right = step ±5%
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setIsPlaying((prev) => !prev);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setProgress((prev) => Math.max(0, Number((prev - 0.05).toFixed(3))));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setProgress((prev) => Math.min(1, Number((prev + 0.05).toFixed(3))));
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const analysis = useMemo(
     () => analyzeExercise(exerciseId, anthro, settings),
@@ -75,6 +115,22 @@ export default function App() {
     [exerciseId, anthro, settings, liveFrame]
   );
 
+  const ghostOptions = useMemo(
+    () => getGhostOptions(exerciseId, settings, anthro),
+    [exerciseId, settings, anthro]
+  );
+
+  const activeGhostId = ghostIdByExercise[exerciseId] ?? 'none';
+
+  const activeGhost = useMemo(
+    () => ghostOptions.find((g) => g.id === activeGhostId) ?? null,
+    [ghostOptions, activeGhostId]
+  );
+
+  const setActiveGhostForExercise = (ghostId: string) => {
+    setGhostIdByExercise((prev) => ({ ...prev, [exerciseId]: ghostId }));
+  };
+
   const scrollToSection = (id: string) => {
     const el = document.getElementById(id);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -82,7 +138,10 @@ export default function App() {
 
   const handleSelectExercise = (nextExerciseId: ExerciseId) => {
     setExerciseId(nextExerciseId);
-    setSettings((prev) => (prev.technicalFault !== 'none' ? { ...prev, technicalFault: 'none' } : prev));
+    setHighlightedMuscleId(null);
+    setSettings((prev) =>
+      prev.technicalFault !== 'none' ? { ...prev, technicalFault: 'none' } : prev
+    );
   };
 
   const handleApplyVariant = (
@@ -91,6 +150,10 @@ export default function App() {
     scrollToStage = false
   ) => {
     setExerciseId(nextExerciseId);
+    setHighlightedMuscleId(null);
+    setGhostIdByExercise((prev) =>
+      prev[nextExerciseId] === 'clean-form' ? { ...prev, [nextExerciseId]: 'none' } : prev
+    );
     setSettings((prev) => {
       const next: ExerciseSettings = { ...prev, technicalFault: 'none', ...(patch ?? {}) };
       if (patch?.benchGrip && patch.benchGripWidthCm === undefined) {
@@ -133,7 +196,10 @@ export default function App() {
       {
         label: 'Stacco da Terra Regular',
         res: analyzeExercise('deadlift', anthro, { ...settings, deadliftStyle: 'conventional' }),
-        dyn: analyzeExerciseDynamics('deadlift', anthro, { ...settings, deadliftStyle: 'conventional' }),
+        dyn: analyzeExerciseDynamics('deadlift', anthro, {
+          ...settings,
+          deadliftStyle: 'conventional',
+        }),
       },
       {
         label: `Stacco da Terra Sumo (${settings.sumoStanceWidthCm} cm)`,
@@ -182,12 +248,19 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
+  const dominanceShortLabel =
+    biomechanicalProfile.dominance === 'hip'
+      ? 'Hip Dominant'
+      : biomechanicalProfile.dominance === 'quad'
+      ? 'Quad Dominant'
+      : 'Profilo Bilanciato';
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
-      {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
-        <div className="max-w-[1400px] mx-auto px-6 h-14 flex items-center justify-between gap-8">
-          {/* Zone 1: Single text element wordmark */}
+    <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex flex-col">
+      {/* Top Bar Contract: strictly 3 zones separated by gap-8 */}
+      <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200 sticky top-0 z-30">
+        <div className="max-w-[1440px] mx-auto px-5 sm:px-6 h-14 flex items-center justify-between gap-8">
+          {/* Zone 1: Brand wordmark */}
           <a
             href="#simulatore"
             onClick={(e) => {
@@ -202,7 +275,7 @@ export default function App() {
           {/* Zone 2: Concise single-line navigation links */}
           <nav
             aria-label="Navigazione principale"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600"
+            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600"
           >
             <button
               type="button"
@@ -213,7 +286,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => scrollToSection('antropometria')}
+              onClick={() => {
+                setInspectorTab('anthro');
+                scrollToSection('pannello-controllo');
+              }}
               className="hover:text-slate-900 hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
               Misure
@@ -249,17 +325,20 @@ export default function App() {
       </header>
 
       {/* Main Workspace */}
-      <main id="simulatore" className="max-w-[1400px] w-full mx-auto px-6 py-6 flex flex-col gap-6 flex-1">
-        {/* Top Exercise Selector & Live KPI Strip */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <main
+        id="simulatore"
+        className="max-w-[1440px] w-full mx-auto px-5 sm:px-6 py-5 flex flex-col gap-5 flex-1"
+      >
+        {/* Workspace Title + Exercise Selector */}
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight text-balance">
+            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
               Calcolo ROM & Cinematica Articolare
             </h1>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1">
-              <span>Altezza {anthro.heightCm} cm</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 mt-1">
+              <span>{anthro.heightCm} cm</span>
               <span aria-hidden="true">·</span>
-              <span>Peso {anthro.bodyWeightKg} kg</span>
+              <span>{anthro.bodyWeightKg} kg</span>
               <span aria-hidden="true">·</span>
               <span>Femore {anthro.femurCm} cm</span>
               <span aria-hidden="true">·</span>
@@ -269,21 +348,14 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <span>Arto Sup. {anthro.upperArmCm + anthro.forearmCm} cm</span>
               <span aria-hidden="true">·</span>
-              <span className="font-medium text-slate-700">
-                {biomechanicalProfile.dominance === 'hip'
-                  ? 'Hip Dominant'
-                  : biomechanicalProfile.dominance === 'quad'
-                  ? 'Quad Dominant'
-                  : 'Bilanciato'}
-              </span>
+              <span className="font-medium text-slate-700">{dominanceShortLabel}</span>
             </div>
           </div>
 
-          {/* Exercise Tabs */}
           <div
             role="tablist"
             aria-label="Seleziona esercizio"
-            className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-xl w-fit"
+            className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/75 rounded-xl w-fit"
           >
             {ALL_EXERCISES.map((ex) => {
               const active = exerciseId === ex.id;
@@ -307,37 +379,41 @@ export default function App() {
           </div>
         </div>
 
-        {/* Summary KPI Bar for Active Exercise */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-            <div className="text-xs text-slate-500">ROM Verticale Netto</div>
-            <div className="text-2xl font-mono font-bold tabular-nums text-blue-600 mt-1">
+        {/* Unified Hairline-Divided KPI Strip (clean 1-surface metric ribbon) */}
+        <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-slate-200/80">
+          <div className="px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">ROM Verticale Netto</div>
+            <div className="text-xl font-mono font-bold tabular-nums text-blue-600 mt-0.5">
               {analysis.totalRomCm.toFixed(1)}
               <span className="text-xs font-normal text-slate-400 ml-1">cm</span>
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-            <div className="text-xs text-slate-500">Escursione Quota</div>
-            <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+          <div className="px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">Escursione Quota</div>
+            <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
               {Math.min(analysis.startHeightCm, analysis.peakHeightCm).toFixed(0)}–
               {Math.max(analysis.startHeightCm, analysis.peakHeightCm).toFixed(0)}
               <span className="text-xs font-normal text-slate-400 ml-1">cm</span>
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-            <div className="text-xs text-slate-500">Lavoro ({dynamicSummary.effectiveLoadKg} kg)</div>
-            <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+          <div className="px-4 py-3">
+            <div className="text-[11px] font-medium text-slate-500">
+              Lavoro ({dynamicSummary.effectiveLoadKg} kg)
+            </div>
+            <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
               {dynamicSummary.mechanicalWorkJ.toFixed(0)}
               <span className="text-xs font-normal text-slate-400 ml-1">J</span>
             </div>
           </div>
 
           {liveFrame.angles.slice(0, 2).map((ang) => (
-            <div key={ang.id} className="bg-white border border-slate-200 rounded-xl px-4 py-3.5">
-              <div className="text-xs text-slate-500 truncate">{ang.label} (Live)</div>
-              <div className="text-2xl font-mono font-bold tabular-nums text-slate-900 mt-1">
+            <div key={ang.id} className="px-4 py-3">
+              <div className="text-[11px] font-medium text-slate-500 truncate">
+                {ang.label} (Live)
+              </div>
+              <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
                 {ang.degrees.toFixed(1)}
                 <span className="text-xs font-normal text-slate-400 ml-1">°</span>
               </div>
@@ -345,22 +421,80 @@ export default function App() {
           ))}
         </div>
 
-        {/* Asymmetric Split Console: Left Anthropometry Deck + Right Mannequin Stage */}
+        {/* Asymmetric Split Console: Unified Sticky Inspector Deck (Left) + Viewport & Muscles (Right) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          <div className="lg:col-span-4">
-            <AnthropometryPanel
-              value={anthro}
-              onChange={setAnthro}
-              onReset={() => setAnthro(DEFAULT_ANTHROPOMETRICS)}
-            />
-          </div>
+          {/* Left Sticky Inspector Deck */}
+          <aside
+            id="pannello-controllo"
+            aria-label="Ispettore configurazione biomeccanica"
+            className="lg:col-span-4 lg:sticky lg:top-[4.25rem] bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+          >
+            {/* 2-Tab Switcher: Assetto Esercizio | Misure Corporee */}
+            <div
+              role="tablist"
+              aria-label="Pannello configurazione"
+              className="grid grid-cols-2 border-b border-slate-200 bg-slate-50/70"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'setup'}
+                onClick={() => setInspectorTab('setup')}
+                className={`flex items-center justify-center gap-2 py-3 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  inspectorTab === 'setup'
+                    ? 'border-blue-600 text-blue-700 bg-white'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                Assetto Esercizio
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'anthro'}
+                onClick={() => setInspectorTab('anthro')}
+                className={`flex items-center justify-center gap-2 py-3 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                  inspectorTab === 'anthro'
+                    ? 'border-blue-600 text-blue-700 bg-white'
+                    : 'border-transparent text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+                Misure Corporee
+              </button>
+            </div>
 
+            {/* Scrollable Body */}
+            <div className="p-5 kin-scroll lg:max-h-[calc(100vh-8.25rem)] lg:overflow-y-auto">
+              {inspectorTab === 'setup' ? (
+                <ExerciseSetupPanel
+                  exerciseId={exerciseId}
+                  exerciseName={analysis.name}
+                  anthro={anthro}
+                  settings={settings}
+                  onSettingsChange={setSettings}
+                  ghostOptions={ghostOptions}
+                  activeGhostId={activeGhostId}
+                  onSelectGhost={setActiveGhostForExercise}
+                />
+              ) : (
+                <AnthropometryPanel
+                  value={anthro}
+                  onChange={setAnthro}
+                  onReset={() => setAnthro(DEFAULT_ANTHROPOMETRICS)}
+                />
+              )}
+            </div>
+          </aside>
+
+          {/* Right Stage + Live Muscle Telemetry */}
           <div className="lg:col-span-8 flex flex-col gap-5">
             <MannequinStage
               exerciseId={exerciseId}
               anthro={anthro}
               settings={settings}
-              onSettingsChange={setSettings}
+              activeGhost={activeGhost}
               analysis={analysis}
               progress={progress}
               onProgressChange={(p) => {
@@ -386,13 +520,13 @@ export default function App() {
           </div>
         </div>
 
-        {/* Personalized Biomechanical Advisor: Hip vs Quad Dominant, Sumo vs Regular, High vs Low Bar */}
+        {/* Personalized Biomechanical Advisor */}
         <BiomechanicalAdvisor
           profile={biomechanicalProfile}
           onApplyRecommendation={(id, patch) => handleApplyVariant(id, patch, true)}
         />
 
-        {/* Bottom Telemetry & Comparative Analysis */}
+        {/* Telemetry Curves & Cross-Exercise Comparative Table */}
         <TelemetryCharts
           exerciseId={exerciseId}
           onSelectVariant={(id, patch) => handleApplyVariant(id, patch, false)}
@@ -407,10 +541,10 @@ export default function App() {
         />
       </main>
 
-      <footer className="border-t border-slate-200 bg-white mt-8">
-        <div className="max-w-[1400px] mx-auto px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+      <footer className="border-t border-slate-200 bg-white mt-6">
+        <div className="max-w-[1440px] mx-auto px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
           <span>KineMetria · Modello cinematico 3D/2D su misure antropometriche reali</span>
-          <span>Unità metriche (cm) e angolari (gradi sessagesimali)</span>
+          <span>Unità metriche (cm, °, N·m) · Spazio: Play/Pausa · ←/→: ±5%</span>
         </div>
       </footer>
     </div>

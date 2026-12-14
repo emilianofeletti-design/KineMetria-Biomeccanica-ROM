@@ -1,0 +1,803 @@
+import React from 'react';
+import { AlertTriangle, Layers, RotateCcw, ShieldCheck } from 'lucide-react';
+import {
+  DEFAULT_SETTINGS,
+  EXERCISE_FAULTS,
+  gripWidthCmToPreset,
+  presetToGripWidthCm,
+} from '../biomechanics/kinematics';
+import {
+  Anthropometrics,
+  BenchArch,
+  BenchGrip,
+  DeadliftStyle,
+  ExerciseId,
+  ExerciseSettings,
+  PullupGrip,
+  SquatBarPosition,
+  SquatDepth,
+} from '../biomechanics/types';
+
+export interface GhostOption {
+  id: string;
+  label: string;
+  patch: Partial<ExerciseSettings>;
+}
+
+export function getGhostOptions(
+  exerciseId: ExerciseId,
+  settings: ExerciseSettings,
+  anthro: Anthropometrics
+): GhostOption[] {
+  const faultBase: GhostOption[] =
+    settings.technicalFault !== 'none'
+      ? [
+          {
+            id: 'clean-form',
+            label: 'Forma Corretta',
+            patch: { technicalFault: 'none' },
+          },
+        ]
+      : [];
+
+  switch (exerciseId) {
+    case 'squat':
+      return [
+        ...faultBase,
+        {
+          id: 'alt-bar',
+          label: settings.squatBarPos === 'high' ? 'Low-Bar' : 'High-Bar',
+          patch: { squatBarPos: settings.squatBarPos === 'high' ? 'low' : 'high' },
+        },
+        {
+          id: 'heel-2',
+          label: settings.squatHeelLiftCm > 0.5 ? 'Scalzo (0 cm)' : 'Tacco +2,0 cm',
+          patch: { squatHeelLiftCm: settings.squatHeelLiftCm > 0.5 ? 0 : 2.0 },
+        },
+        {
+          id: 'stance',
+          label: settings.squatStanceWidthCm > 58 ? 'Stance Stretto' : 'Stance Largo',
+          patch: {
+            squatStanceWidthCm: settings.squatStanceWidthCm > 58 ? 36 : 70,
+            footAngleDeg: settings.squatStanceWidthCm > 58 ? 12 : 32,
+          },
+        },
+      ];
+    case 'bench': {
+      const nextGrip: BenchGrip = settings.benchGrip === 'wide' ? 'medium' : 'wide';
+      return [
+        ...faultBase,
+        {
+          id: 'grip',
+          label: nextGrip === 'medium' ? 'Presa Media' : 'Presa Larga',
+          patch: {
+            benchGrip: nextGrip,
+            benchGripWidthCm: presetToGripWidthCm('bench', nextGrip, anthro),
+          },
+        },
+        {
+          id: 'arch',
+          label: settings.benchArch === 'high' ? 'Arco Basso' : 'Arco Pronunciato',
+          patch: { benchArch: settings.benchArch === 'high' ? 'flat' : 'high' },
+        },
+        {
+          id: 'board',
+          label: settings.benchBoardCm >= 4 ? 'Al Petto' : 'Board 4 cm',
+          patch: { benchBoardCm: settings.benchBoardCm >= 4 ? 0 : 4 },
+        },
+      ];
+    }
+    case 'deadlift':
+      return [
+        ...faultBase,
+        {
+          id: 'style',
+          label: settings.deadliftStyle === 'sumo' ? 'Regular' : 'Stile Sumo',
+          patch: { deadliftStyle: settings.deadliftStyle === 'sumo' ? 'conventional' : 'sumo' },
+        },
+        {
+          id: 'deficit',
+          label: settings.deadliftPlateRadiusCm <= 19 ? 'Standard 22,5' : 'Deficit 18 cm',
+          patch: { deadliftPlateRadiusCm: settings.deadliftPlateRadiusCm <= 19 ? 22.5 : 18 },
+        },
+      ];
+    case 'ohp': {
+      const nextGrip: BenchGrip = settings.ohpGrip === 'wide' ? 'narrow' : 'wide';
+      return [
+        ...faultBase,
+        {
+          id: 'grip',
+          label: nextGrip === 'narrow' ? 'Presa Stretta' : 'Presa Larga',
+          patch: {
+            ohpGrip: nextGrip,
+            ohpGripWidthCm: presetToGripWidthCm('ohp', nextGrip, anthro),
+          },
+        },
+      ];
+    }
+    case 'pullup': {
+      const nextGrip: PullupGrip = settings.pullupGrip === 'wide' ? 'narrow' : 'wide';
+      return [
+        ...faultBase,
+        {
+          id: 'grip',
+          label: nextGrip === 'narrow' ? 'Presa Stretta' : 'Presa Larga',
+          patch: {
+            pullupGrip: nextGrip,
+            pullupGripWidthCm: presetToGripWidthCm('pullup', nextGrip, anthro),
+          },
+        },
+      ];
+    }
+  }
+}
+
+interface PrecisionSliderProps {
+  id: string;
+  label: string;
+  valueLabel: string;
+  valueTone?: string;
+  min: number;
+  max: number;
+  step?: number;
+  value: number;
+  minCaption?: string;
+  maxCaption?: string;
+  onChange: (val: number) => void;
+}
+
+const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
+  id,
+  label,
+  valueLabel,
+  valueTone = 'text-slate-900',
+  min,
+  max,
+  step = 1,
+  value,
+  minCaption,
+  maxCaption,
+  onChange,
+}) => {
+  const pct = Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <label htmlFor={id} className="text-xs font-medium text-slate-700">
+          {label}
+        </label>
+        <span className={`text-xs font-mono font-semibold tabular-nums ${valueTone}`}>
+          {valueLabel}
+        </span>
+      </div>
+      <input
+        id={id}
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        style={{ '--slider-pct': `${pct}%` } as React.CSSProperties}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="kin-slider w-full"
+      />
+      {(minCaption || maxCaption) && (
+        <div className="flex items-center justify-between text-[10px] text-slate-400">
+          <span>{minCaption}</span>
+          <span>{maxCaption}</span>
+        </div>
+      )}
+    </div>
+  );
+};
+
+interface ExerciseSetupPanelProps {
+  exerciseId: ExerciseId;
+  exerciseName: string;
+  anthro: Anthropometrics;
+  settings: ExerciseSettings;
+  onSettingsChange: (next: ExerciseSettings) => void;
+  ghostOptions: GhostOption[];
+  activeGhostId: string;
+  onSelectGhost: (ghostId: string) => void;
+}
+
+export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
+  exerciseId,
+  exerciseName,
+  anthro,
+  settings,
+  onSettingsChange,
+  ghostOptions,
+  activeGhostId,
+  onSelectGhost,
+}) => {
+  const hasFeet = exerciseId !== 'pullup';
+
+  const stanceCfg =
+    exerciseId === 'squat'
+      ? {
+          value: settings.squatStanceWidthCm,
+          min: 24,
+          max: 88,
+          onChange: (v: number) => onSettingsChange({ ...settings, squatStanceWidthCm: v }),
+        }
+      : exerciseId === 'deadlift' && settings.deadliftStyle === 'sumo'
+      ? {
+          value: settings.sumoStanceWidthCm,
+          min: 68,
+          max: 126,
+          onChange: (v: number) => onSettingsChange({ ...settings, sumoStanceWidthCm: v }),
+        }
+      : exerciseId === 'deadlift'
+      ? {
+          value: settings.deadliftStanceWidthCm,
+          min: 20,
+          max: 54,
+          onChange: (v: number) => onSettingsChange({ ...settings, deadliftStanceWidthCm: v }),
+        }
+      : exerciseId === 'ohp'
+      ? {
+          value: settings.ohpStanceWidthCm,
+          min: 20,
+          max: 62,
+          onChange: (v: number) => onSettingsChange({ ...settings, ohpStanceWidthCm: v }),
+        }
+      : {
+          value: settings.benchStanceWidthCm,
+          min: 32,
+          max: 84,
+          onChange: (v: number) => onSettingsChange({ ...settings, benchStanceWidthCm: v }),
+        };
+
+  const gripCfg =
+    exerciseId === 'squat'
+      ? {
+          label: 'Larghezza Presa Bilanciere',
+          value: settings.squatGripWidthCm,
+          min: 46,
+          max: 92,
+          onChange: (v: number) => onSettingsChange({ ...settings, squatGripWidthCm: v }),
+        }
+      : exerciseId === 'bench'
+      ? {
+          label: 'Larghezza Presa Bilanciere',
+          value: settings.benchGripWidthCm,
+          min: 40,
+          max: 82,
+          onChange: (v: number) =>
+            onSettingsChange({
+              ...settings,
+              benchGripWidthCm: v,
+              benchGrip: gripWidthCmToPreset('bench', v, anthro) as BenchGrip,
+            }),
+        }
+      : exerciseId === 'deadlift'
+      ? {
+          label: 'Larghezza Presa Bilanciere',
+          value: settings.deadliftGripWidthCm,
+          min: 36,
+          max: 78,
+          onChange: (v: number) => onSettingsChange({ ...settings, deadliftGripWidthCm: v }),
+        }
+      : exerciseId === 'ohp'
+      ? {
+          label: 'Larghezza Presa Bilanciere',
+          value: settings.ohpGripWidthCm,
+          min: 40,
+          max: 76,
+          onChange: (v: number) =>
+            onSettingsChange({
+              ...settings,
+              ohpGripWidthCm: v,
+              ohpGrip: gripWidthCmToPreset('ohp', v, anthro) as BenchGrip,
+            }),
+        }
+      : {
+          label: 'Larghezza Presa Sbarra',
+          value: settings.pullupGripWidthCm,
+          min: 34,
+          max: 88,
+          onChange: (v: number) =>
+            onSettingsChange({
+              ...settings,
+              pullupGripWidthCm: v,
+              pullupGrip: gripWidthCmToPreset('pullup', v, anthro) as PullupGrip,
+            }),
+        };
+
+  const footLabel =
+    settings.footAngleDeg > 2
+      ? `+${settings.footAngleDeg}° Extra`
+      : settings.footAngleDeg < -2
+      ? `${settings.footAngleDeg}° Intra`
+      : `${settings.footAngleDeg}° Neutro`;
+
+  const faultOptions = EXERCISE_FAULTS[exerciseId];
+
+  const handleResetExercise = () => {
+    onSelectGhost('none');
+    onSettingsChange({
+      ...DEFAULT_SETTINGS,
+      benchGripWidthCm: presetToGripWidthCm('bench', DEFAULT_SETTINGS.benchGrip, anthro),
+      ohpGripWidthCm: presetToGripWidthCm('ohp', DEFAULT_SETTINGS.ohpGrip, anthro),
+      pullupGripWidthCm: presetToGripWidthCm('pullup', DEFAULT_SETTINGS.pullupGrip, anthro),
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900 tracking-tight">
+            Assetto · {exerciseName}
+          </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Ogni regolazione ricalcola in tempo reale leve, angoli e muscoli 3D.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleResetExercise}
+          title="Ripristina parametri esercizio"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+          Reset
+        </button>
+      </div>
+
+      {/* Group 1: Exercise-Specific Technique & Equipment */}
+      <div className="flex flex-col gap-3.5 pt-3 border-t border-slate-100">
+        <div className="text-xs font-semibold text-slate-800">Variante & Attrezzatura</div>
+
+        {exerciseId === 'squat' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Profondità</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'half', label: 'Mezzo' },
+                    { id: 'parallel', label: 'Parallelo' },
+                    { id: 'deep', label: 'Profondo' },
+                  ] as { id: SquatDepth; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, squatDepth: opt.id })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.squatDepth === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Posizione Bilanciere</span>
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'high', label: 'High-Bar (Trapezio)' },
+                    { id: 'low', label: 'Low-Bar (Deltoidi)' },
+                  ] as { id: SquatBarPosition; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, squatBarPos: opt.id })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                      settings.squatBarPos === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {exerciseId === 'bench' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Preset Presa</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'narrow', label: 'Stretta' },
+                    { id: 'medium', label: 'Media' },
+                    { id: 'wide', label: 'Larga' },
+                  ] as { id: BenchGrip; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onSettingsChange({
+                        ...settings,
+                        benchGrip: opt.id,
+                        benchGripWidthCm: presetToGripWidthCm('bench', opt.id, anthro),
+                      })
+                    }
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.benchGrip === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Arco Toracico</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'flat', label: 'Basso' },
+                    { id: 'moderate', label: 'Medio' },
+                    { id: 'high', label: 'Pronunciato' },
+                  ] as { id: BenchArch; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, benchArch: opt.id })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.benchArch === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Board sul Petto</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {[
+                  { val: 0, label: 'Al Petto' },
+                  { val: 4, label: 'Board 4 cm' },
+                  { val: 8, label: 'Board 8 cm' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, benchBoardCm: opt.val })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.benchBoardCm === opt.val
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {exerciseId === 'deadlift' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Stile di Tirata</span>
+              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                {(
+                  [
+                    { id: 'conventional', label: 'Regular (Classico)' },
+                    { id: 'sumo', label: 'Stile Sumo' },
+                  ] as { id: DeadliftStyle; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, deadliftStyle: opt.id })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.deadliftStyle === opt.id
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-slate-500">Altezza di Partenza</span>
+              <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+                {[
+                  { val: 18, label: 'Deficit 18' },
+                  { val: 22.5, label: 'Regol. 22,5' },
+                  { val: 30, label: 'Blocchi 30' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    onClick={() => onSettingsChange({ ...settings, deadliftPlateRadiusCm: opt.val })}
+                    className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      settings.deadliftPlateRadiusCm === opt.val
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        )}
+
+        {exerciseId === 'ohp' && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-slate-500">Preset Presa</span>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'narrow', label: 'Stretta' },
+                  { id: 'medium', label: 'Spalle' },
+                  { id: 'wide', label: 'Larga' },
+                ] as { id: BenchGrip; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    onSettingsChange({
+                      ...settings,
+                      ohpGrip: opt.id,
+                      ohpGripWidthCm: presetToGripWidthCm('ohp', opt.id, anthro),
+                    })
+                  }
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    settings.ohpGrip === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {exerciseId === 'pullup' && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-slate-500">Preset Presa Sbarra</span>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'narrow', label: 'Stretta' },
+                  { id: 'shoulder', label: 'Media' },
+                  { id: 'wide', label: 'Larga' },
+                ] as { id: PullupGrip; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    onSettingsChange({
+                      ...settings,
+                      pullupGrip: opt.id,
+                      pullupGripWidthCm: presetToGripWidthCm('pullup', opt.id, anthro),
+                    })
+                  }
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    settings.pullupGrip === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Group 2: Full-Width Precision Geometry & Load Sliders */}
+      <div className="flex flex-col gap-4 pt-3.5 border-t border-slate-100">
+        <div className="text-xs font-semibold text-slate-800">Geometria & Carico</div>
+
+        {exerciseId === 'pullup' ? (
+          <PrecisionSlider
+            id="pullup-load"
+            label="Zavorra Cintura"
+            valueLabel={`+${settings.pullupAddedKg} kg`}
+            min={0}
+            max={60}
+            step={2.5}
+            value={settings.pullupAddedKg}
+            minCaption="Corpo libero"
+            maxCaption="+60 kg"
+            onChange={(v) => onSettingsChange({ ...settings, pullupAddedKg: v })}
+          />
+        ) : (
+          <PrecisionSlider
+            id="barbell-load"
+            label="Carico Bilanciere"
+            valueLabel={`${settings.barbellLoadKg} kg`}
+            min={20}
+            max={260}
+            step={5}
+            value={settings.barbellLoadKg}
+            minCaption="20 kg"
+            maxCaption="260 kg"
+            onChange={(v) => onSettingsChange({ ...settings, barbellLoadKg: v })}
+          />
+        )}
+
+        <PrecisionSlider
+          id="grip-width-slider"
+          label={gripCfg.label}
+          valueLabel={`${gripCfg.value} cm`}
+          min={gripCfg.min}
+          max={gripCfg.max}
+          step={2}
+          value={gripCfg.value}
+          minCaption={`${gripCfg.min} cm`}
+          maxCaption={`${gripCfg.max} cm`}
+          onChange={gripCfg.onChange}
+        />
+
+        {hasFeet && (
+          <PrecisionSlider
+            id="stance-width-slider"
+            label="Distanza Piedi (Stance)"
+            valueLabel={`${stanceCfg.value} cm`}
+            min={stanceCfg.min}
+            max={stanceCfg.max}
+            step={2}
+            value={stanceCfg.value}
+            minCaption={`${stanceCfg.min} cm`}
+            maxCaption={`${stanceCfg.max} cm`}
+            onChange={stanceCfg.onChange}
+          />
+        )}
+
+        {hasFeet && (
+          <PrecisionSlider
+            id="foot-angle-slider"
+            label="Rotazione Punte Piedi"
+            valueLabel={footLabel}
+            valueTone={settings.footAngleDeg < -4 ? 'text-amber-700' : 'text-slate-900'}
+            min={-15}
+            max={45}
+            step={1}
+            value={settings.footAngleDeg}
+            minCaption="-15° Intra"
+            maxCaption="+45° Extra"
+            onChange={(v) => onSettingsChange({ ...settings, footAngleDeg: v })}
+          />
+        )}
+
+        {exerciseId === 'squat' && (
+          <>
+            <PrecisionSlider
+              id="ankle-mob"
+              label="Mobilità Caviglia (Dorsiflessione)"
+              valueLabel={`${settings.ankleMobilityDeg}°`}
+              min={18}
+              max={42}
+              step={1}
+              value={settings.ankleMobilityDeg}
+              minCaption="18° Rigida"
+              maxCaption="42° Ampia"
+              onChange={(v) => onSettingsChange({ ...settings, ankleMobilityDeg: v })}
+            />
+            <PrecisionSlider
+              id="heel-lift"
+              label="Rialzo Tacco (Scarpe WL)"
+              valueLabel={`${settings.squatHeelLiftCm.toFixed(1)} cm`}
+              min={0}
+              max={2.5}
+              step={0.5}
+              value={settings.squatHeelLiftCm}
+              minCaption="0 cm Scalzo"
+              maxCaption="2,5 cm"
+              onChange={(v) => onSettingsChange({ ...settings, squatHeelLiftCm: v })}
+            />
+          </>
+        )}
+      </div>
+
+      {/* Group 3: Technical Fault Simulator */}
+      <div className="flex flex-col gap-2 pt-3.5 border-t border-slate-100">
+        <div className="flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            {settings.technicalFault === 'none' ? (
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+            )}
+            Simulatore Errore Tecnico
+          </span>
+        </div>
+        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+          {faultOptions.map((opt) => {
+            const isActive = settings.technicalFault === opt.id;
+            const isFault = opt.id !== 'none';
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  onSettingsChange({ ...settings, technicalFault: opt.id });
+                  if (opt.id === 'none' && activeGhostId === 'clean-form') {
+                    onSelectGhost('none');
+                  }
+                }}
+                className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
+                  isActive
+                    ? isFault
+                      ? 'bg-red-600 text-white shadow-xs'
+                      : 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {opt.shortLabel}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Group 4: Ghost Comparison Overlay */}
+      <div className="flex flex-col gap-2 pt-3.5 border-t border-slate-100">
+        <div className="flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <Layers className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+            Confronto Fantasma (Overlay)
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          <button
+            type="button"
+            onClick={() => onSelectGhost('none')}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+              activeGhostId === 'none'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300 hover:text-slate-900'
+            }`}
+          >
+            Disattivo
+          </button>
+          {ghostOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onSelectGhost(opt.id)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                activeGhostId === opt.id
+                  ? 'bg-amber-600 text-white border-amber-600'
+                  : 'bg-white text-slate-600 border-slate-200 hover:border-amber-300 hover:text-slate-900'
+              }`}
+            >
+              vs {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

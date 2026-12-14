@@ -44,11 +44,11 @@ export function buildBiomechanicalProfile(
   // 2. Tibia / Femur ratio (shorter tibia relative to femur limits forward knee travel -> Hip Dominant)
   // 3. Real simulated Hip vs Knee horizontal moment arm delta in parallel squat
   // 4. Ankle dorsiflexion mobility (low dorsiflexion forces hip-dominant squat mechanics)
-  const femurScore = (femurTorsoRatio - 0.83) * 380; // ±0.10 -> ±38 pts
-  const cruralScore = (0.93 - tibiaFemurRatio) * 260; // -0.10 -> +26 pts
+  const femurScore = (femurTorsoRatio - 0.83) * 360; // ±0.10 -> ±36 pts
+  const cruralScore = (0.93 - tibiaFemurRatio) * 240; // -0.10 -> +24 pts
   const momentRatio = squatHipMomentArmCm / Math.max(8, squatKneeMomentArmCm);
-  const momentScore = (momentRatio - 1.15) * 95;
-  const ankleScore = (32 - settings.ankleMobilityDeg) * 1.4;
+  const momentScore = (momentRatio - 1.58) * 85;
+  const ankleScore = (34 - settings.ankleMobilityDeg) * 1.4;
 
   const dominanceScore = Math.round(
     clamp(femurScore + cruralScore + momentScore + ankleScore, -100, 100)

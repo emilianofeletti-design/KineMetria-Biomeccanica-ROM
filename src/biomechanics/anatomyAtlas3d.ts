@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { MuscleInfo } from './muscles';
+import { INACTIVE_ACTIVATION_THRESHOLD, MuscleInfo } from './muscles';
 import { Pose3D, Vec3 } from './pose3d';
 import { Anthropometrics, ExerciseId } from './types';
 
@@ -84,20 +84,29 @@ const REST_BONES: BoneSegmentDef[] = [
   { a: [0.018, 0.810, 0.256], b: [0.086, 0.677, 0.276], ant: [1, 0, 0] },
 ];
 
-// High-Dynamic-Range Biomechanical Thermal-Anatomical Écorché Palette (ACES-Filmic calibrated):
-// Calm desaturated anatomical rose-taupe at rest -> Burnished Gold (Low) -> Vivid Orange (Mid) -> Deep Crimson (High) -> Radiant Ruby-Red (Peak)
-const REST_MUSCLE_COLOR = new THREE.Color('#82655F');
-const PASSIVE_MUSCLE_COLOR = new THREE.Color('#80635D');
-const DIMMED_MUSCLE_COLOR = new THREE.Color('#685753');
-const LOW_ACTIVE_COLOR = new THREE.Color('#D4941E');
-const MID_ACTIVE_COLOR = new THREE.Color('#EA580C');
-const HIGH_ACTIVE_COLOR = new THREE.Color('#C8101E');
-const PEAK_ACTIVE_COLOR = new THREE.Color('#D90416');
-const HIGHLIGHT_COLOR = new THREE.Color('#E0061C');
-const EMISSIVE_LOW = new THREE.Color('#7A4B00');
-const EMISSIVE_MID = new THREE.Color('#B83600');
-const EMISSIVE_HIGH = new THREE.Color('#B0000D');
-const EMISSIVE_PEAK = new THREE.Color('#D60012');
+// Role-Differentiated Biomechanical Écorché Palette (ACES-Filmic calibrated):
+// - Inattivo / Riposo (<18%): Neutral matte anatomical taupe (zero illumination)
+// - Protagonista (Prime): Coral-Crimson -> Radiant Ruby-Scarlet (highest glow)
+// - Sinergico (Synergist): Burnished Gold-Amber -> Vivid Tangerine-Orange
+// - Stabilizzatore (Stabilizer): Cool Teal -> Luminous Cyan-Azure
+const REST_MUSCLE_COLOR = new THREE.Color('#786D6B');
+const PASSIVE_MUSCLE_COLOR = new THREE.Color('#786D6B');
+const DIMMED_MUSCLE_COLOR = new THREE.Color('#625957');
+
+const PRIME_LOW_COLOR = new THREE.Color('#C93636');
+const PRIME_PEAK_COLOR = new THREE.Color('#E8041E');
+const PRIME_EMISSIVE_LOW = new THREE.Color('#731010');
+const PRIME_EMISSIVE_PEAK = new THREE.Color('#E00018');
+
+const SYN_LOW_COLOR = new THREE.Color('#CC8816');
+const SYN_PEAK_COLOR = new THREE.Color('#F2640D');
+const SYN_EMISSIVE_LOW = new THREE.Color('#6B4100');
+const SYN_EMISSIVE_PEAK = new THREE.Color('#D14F00');
+
+const STAB_LOW_COLOR = new THREE.Color('#197A8C');
+const STAB_PEAK_COLOR = new THREE.Color('#0998D6');
+const STAB_EMISSIVE_LOW = new THREE.Color('#063D4A');
+const STAB_EMISSIVE_PEAK = new THREE.Color('#0577AB');
 
 // Pre-allocated math scratch objects for zero-GC per-frame skinning updates
 const _vA = new THREE.Vector3();
@@ -911,7 +920,7 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
     clearcoatRoughness: 0.48,
     sheen: 0.24,
     sheenRoughness: 0.62,
-    sheenColor: new THREE.Color('#E5C4BA'),
+    sheenColor: new THREE.Color('#EAE8E6'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 0,
   });
@@ -948,14 +957,14 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
         float microA = sin((vRestPos.x * 340.0 + vRestPos.z * 340.0) + flow * 5.0);
         float microB = sin((vRestPos.x * 580.0 - vRestPos.z * 520.0) + vRestPos.y * 42.0);
         float bundle = sin((vRestPos.x * 165.0 + vRestPos.z * 165.0) + flow * 3.2);
-        // Subtle darker inter-fascicular grooves + warm organic fiber highlights (preserved across all effort levels)
-        float fiberContrast = 1.0 + uActivation * 0.35;
+        // Subtle darker inter-fascicular grooves + clean organic fiber highlights across all role hues
+        float fiberContrast = 1.0 + uActivation * 0.38;
         float fiberShade = 0.92 + (0.065 * microA + 0.035 * microB + 0.045 * bundle) * fiberContrast;
         float groove = smoothstep(0.68, 0.98, abs(bundle));
         diffuseColor.rgb *= fiberShade * (1.0 - groove * 0.09);
-        // Ultra-subtle silvery epimysium sheen along fine tendon transitions
+        // Ultra-subtle silvery epimysium sheen along fine tendon transitions (neutral across red/amber/cyan)
         float epimysium = smoothstep(0.92, 0.995, microA * bundle);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.76, 0.70), epimysium * (0.09 - uActivation * 0.04));`
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.86, 0.88), epimysium * (0.08 - uActivation * 0.03));`
       )
       .replace(
         '#include <emissivemap_fragment>',
@@ -966,7 +975,7 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
         totalEmissiveRadiance *= mix(1.0, emFiber, clamp(uActivation * 1.25, 0.0, 1.0));`
       );
   };
-  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v3';
+  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v4';
 
   return mat;
 }
@@ -1657,65 +1666,70 @@ export function updateAnatomyAtlasRig(
       const act = THREE.MathUtils.clamp(info.activation, 0, 1);
 
       if (isHighlighted) {
-        mat.color.copy(HIGHLIGHT_COLOR);
-        mat.emissive.copy(EMISSIVE_PEAK);
-        mat.emissiveIntensity = 0.62;
-        mat.roughness = 0.34;
+        if (info.role === 'prime') {
+          mat.color.copy(PRIME_PEAK_COLOR);
+          mat.emissive.copy(PRIME_EMISSIVE_PEAK);
+        } else if (info.role === 'synergist') {
+          mat.color.copy(SYN_PEAK_COLOR);
+          mat.emissive.copy(SYN_EMISSIVE_PEAK);
+        } else {
+          mat.color.copy(STAB_PEAK_COLOR);
+          mat.emissive.copy(STAB_EMISSIVE_PEAK);
+        }
+        mat.emissiveIntensity = 0.64;
+        mat.roughness = 0.32;
         if (uAct) uAct.value = 1.0;
       } else if (isDimmed) {
         mat.color.copy(DIMMED_MUSCLE_COLOR);
         mat.emissive.setRGB(0, 0, 0);
         mat.emissiveIntensity = 0;
-        mat.roughness = 0.58;
+        mat.roughness = 0.6;
         if (uAct) uAct.value = 0;
-      } else if (act < 0.22) {
-        // Resting / minimal stabilizing tension: calm desaturated anatomical rose-taupe (zero glow)
-        const t = act / 0.22;
-        _colA.copy(REST_MUSCLE_COLOR).lerp(LOW_ACTIVE_COLOR, t * 0.14);
-        mat.color.copy(_colA);
+      } else if (info.visualRole === 'inactive' || act < INACTIVE_ACTIVATION_THRESHOLD) {
+        // Inactive / Resting muscle (<18%): calm unlit anatomical taupe (zero emissive glow)
+        const t = act / INACTIVE_ACTIVATION_THRESHOLD;
+        _colA.copy(REST_MUSCLE_COLOR);
+        _colB.set('#877B78');
+        mat.color.copy(_colA.lerp(_colB, t * 0.45));
         mat.emissive.setRGB(0, 0, 0);
         mat.emissiveIntensity = 0;
-        mat.roughness = 0.54;
-        if (uAct) uAct.value = t * 0.1;
-      } else if (act < 0.48) {
-        // Stabilizer / low effort: burnished Amber-Gold with gentle internal warmth
-        const t = (act - 0.22) / 0.26;
-        _colA.copy(REST_MUSCLE_COLOR).lerp(LOW_ACTIVE_COLOR, 0.25 + t * 0.75);
-        mat.color.copy(_colA);
-        mat.emissive.copy(EMISSIVE_LOW);
-        mat.emissiveIntensity = 0.04 + t * 0.1;
-        mat.roughness = 0.5 - t * 0.04;
-        if (uAct) uAct.value = 0.1 + t * 0.25;
-      } else if (act < 0.72) {
-        // Synergist / moderate-high effort: Amber-Gold -> Deep Vivid Orange
-        const t = (act - 0.48) / 0.24;
-        _colA.copy(LOW_ACTIVE_COLOR).lerp(MID_ACTIVE_COLOR, t);
-        _colE.copy(EMISSIVE_LOW).lerp(EMISSIVE_MID, t);
-        mat.color.copy(_colA);
-        mat.emissive.copy(_colE);
-        mat.emissiveIntensity = 0.14 + t * 0.14;
-        mat.roughness = 0.46 - t * 0.05;
-        if (uAct) uAct.value = 0.35 + t * 0.3;
-      } else if (act < 0.88) {
-        // Agonist / high effort: Deep Orange -> Rich Saturated Crimson Red
-        const t = (act - 0.72) / 0.16;
-        _colB.copy(MID_ACTIVE_COLOR).lerp(HIGH_ACTIVE_COLOR, t);
-        _colE.copy(EMISSIVE_MID).lerp(EMISSIVE_HIGH, t);
-        mat.color.copy(_colB);
-        mat.emissive.copy(_colE);
-        mat.emissiveIntensity = 0.28 + t * 0.16;
-        mat.roughness = 0.41 - t * 0.04;
-        if (uAct) uAct.value = 0.65 + t * 0.2;
+        mat.roughness = 0.58;
+        if (uAct) uAct.value = 0;
       } else {
-        // Peak sticking-point / maximal effort: Radiant Deep Ruby-Crimson (zero ACES salmon washout!)
-        const t = (act - 0.88) / 0.12;
-        _colB.copy(HIGH_ACTIVE_COLOR).lerp(PEAK_ACTIVE_COLOR, t);
-        _colE.copy(EMISSIVE_HIGH).lerp(EMISSIVE_PEAK, t);
-        mat.color.copy(_colB);
-        mat.emissive.copy(_colE);
-        mat.emissiveIntensity = 0.44 + t * 0.18;
-        mat.roughness = 0.37 - t * 0.04;
-        if (uAct) uAct.value = 0.85 + t * 0.15;
+        const intensity = THREE.MathUtils.clamp(
+          (act - INACTIVE_ACTIVATION_THRESHOLD) / (1 - INACTIVE_ACTIVATION_THRESHOLD),
+          0,
+          1
+        );
+
+        if (info.role === 'prime') {
+          // Protagonista: Coral-Crimson -> Deep Radiant Ruby-Scarlet (strongest tissue glow)
+          _colA.copy(PRIME_LOW_COLOR).lerp(PRIME_PEAK_COLOR, intensity);
+          _colE.copy(PRIME_EMISSIVE_LOW).lerp(PRIME_EMISSIVE_PEAK, intensity);
+          mat.color.copy(_colA);
+          mat.emissive.copy(_colE);
+          mat.emissiveIntensity = 0.16 + intensity * 0.44;
+          mat.roughness = 0.42 - intensity * 0.1;
+          if (uAct) uAct.value = 0.35 + intensity * 0.65;
+        } else if (info.role === 'synergist') {
+          // Sinergico: Burnished Gold-Amber -> Vivid Tangerine-Orange
+          _colA.copy(SYN_LOW_COLOR).lerp(SYN_PEAK_COLOR, intensity);
+          _colE.copy(SYN_EMISSIVE_LOW).lerp(SYN_EMISSIVE_PEAK, intensity);
+          mat.color.copy(_colA);
+          mat.emissive.copy(_colE);
+          mat.emissiveIntensity = 0.12 + intensity * 0.32;
+          mat.roughness = 0.45 - intensity * 0.09;
+          if (uAct) uAct.value = 0.28 + intensity * 0.57;
+        } else {
+          // Stabilizzatore: Cool Teal -> Luminous Cyan-Azure
+          _colA.copy(STAB_LOW_COLOR).lerp(STAB_PEAK_COLOR, intensity);
+          _colE.copy(STAB_EMISSIVE_LOW).lerp(STAB_EMISSIVE_PEAK, intensity);
+          mat.color.copy(_colA);
+          mat.emissive.copy(_colE);
+          mat.emissiveIntensity = 0.1 + intensity * 0.28;
+          mat.roughness = 0.46 - intensity * 0.09;
+          if (uAct) uAct.value = 0.24 + intensity * 0.54;
+        }
       }
     }
   }

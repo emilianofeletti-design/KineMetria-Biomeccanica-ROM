@@ -51,6 +51,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   onProgressChange,
 }) => {
   const [chartMode, setChartMode] = useState<ChartMode>('torques');
+  const [hoverProgress, setHoverProgress] = useState<number | null>(null);
 
   const dynamicSummary = useMemo(
     () => analyzeExerciseDynamics(exerciseId, anthro, settings),
@@ -58,7 +59,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   );
 
   // Sample 50 frames across the repetition cycle [0, 1]
-  const { angleSeries, torqueSeries, maxTorqueScale, currentFrame } = useMemo(() => {
+  const { angleSeries, torqueSeries, maxTorqueScale, inspectFrame } = useMemo(() => {
     const samples = 50;
     const frames = Array.from({ length: samples + 1 }, (_, i) =>
       solveExerciseFrame(exerciseId, anthro, settings, i / samples)
@@ -102,15 +103,16 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
     }));
 
     const roundedMax = Math.max(100, Math.ceil((peakVal * 1.12) / 50) * 50);
-    const current = solveExerciseFrame(exerciseId, anthro, settings, progress);
+    const activeT = hoverProgress ?? progress;
+    const inspected = solveExerciseFrame(exerciseId, anthro, settings, activeT);
 
     return {
       angleSeries: aSeries,
       torqueSeries: tSeries,
       maxTorqueScale: roundedMax,
-      currentFrame: current,
+      inspectFrame: inspected,
     };
-  }, [exerciseId, anthro, settings, progress]);
+  }, [exerciseId, anthro, settings, progress, hoverProgress]);
 
   // All-exercise comparative ROM & Mechanical Work summary
   const comparativeRows: ComparativeVariantRow[] = useMemo(() => {
@@ -169,7 +171,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   }, [anthro, settings, exerciseId]);
 
   const chartW = 540;
-  const chartH = 195;
+  const chartH = 200;
   const padL = 46;
   const padR = 18;
   const padT = 18;
@@ -189,16 +191,25 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
     return [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(yMax * f));
   }, [chartMode, yMax]);
 
-  const handleChartClick = (e: React.MouseEvent<SVGSVGElement>) => {
+  const getChartTFromEvent = (e: React.MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = ((e.clientX - rect.left) / rect.width) * chartW;
-    const nextProgress = Math.max(0, Math.min(1, (relX - padL) / plotW));
-    onProgressChange(nextProgress);
+    return Math.max(0, Math.min(1, (relX - padL) / plotW));
+  };
+
+  const handleChartClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    onProgressChange(getChartTFromEvent(e));
+  };
+
+  const handleChartMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    setHoverProgress(getChartTFromEvent(e));
   };
 
   const primaryPeakTorque = useMemo(() => {
     return [...dynamicSummary.peakTorques].sort((a, b) => b.peakNm - a.peakNm)[0];
   }, [dynamicSummary.peakTorques]);
+
+  const displayProgress = hoverProgress ?? progress;
 
   return (
     <div id="analisi-rom" className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -213,17 +224,17 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {chartMode === 'angles'
-                ? 'Clicca sul grafico per ispezionare qualsiasi istante della ripetizione.'
-                : `Analisi dinamica su carico effettivo ${dynamicSummary.effectiveLoadKg} kg (peso ${anthro.bodyWeightKg} kg).`}
+                ? 'Passa o clicca sul grafico per ispezionare qualsiasi istante.'
+                : `Carico effettivo ${dynamicSummary.effectiveLoadKg} kg (peso ${anthro.bodyWeightKg} kg).`}
             </p>
           </div>
 
           {/* Mode Toggle */}
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg shrink-0">
+          <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-lg shrink-0">
             <button
               type="button"
               onClick={() => setChartMode('torques')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 chartMode === 'torques'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -234,7 +245,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             <button
               type="button"
               onClick={() => setChartMode('angles')}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 chartMode === 'angles'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -245,14 +256,14 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           </div>
         </div>
 
-        {/* Live Legend */}
+        {/* Live Interactive Legend */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <div className="flex flex-wrap items-center gap-3.5">
             {activeSeries.map((s) => {
               const curVal =
                 chartMode === 'angles'
-                  ? currentFrame.angles.find((a) => a.id === s.id)?.degrees ?? 0
-                  : currentFrame.torques.find((t) => t.id === s.id)?.torqueNm ?? 0;
+                  ? inspectFrame.angles.find((a) => a.id === s.id)?.degrees ?? 0
+                  : inspectFrame.torques.find((t) => t.id === s.id)?.torqueNm ?? 0;
               return (
                 <div key={s.id} className="flex items-center gap-1.5">
                   <span
@@ -273,10 +284,10 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             <button
               type="button"
               onClick={() => onProgressChange(dynamicSummary.stickingPointProgress)}
-              className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-700 hover:text-rose-800 hover:underline underline-offset-2 whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 hover:text-rose-800 hover:underline underline-offset-2 whitespace-nowrap shrink-0"
             >
-              <Crosshair className="w-3 h-3" aria-hidden="true" />
-              Vai a Sticking Point ({(dynamicSummary.stickingPointProgress * 100).toFixed(0)}%)
+              <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+              Sticking ({(dynamicSummary.stickingPointProgress * 100).toFixed(0)}%)
             </button>
           )}
         </div>
@@ -284,6 +295,8 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         <svg
           viewBox={`0 0 ${chartW} ${chartH}`}
           onClick={handleChartClick}
+          onMouseMove={handleChartMove}
+          onMouseLeave={() => setHoverProgress(null)}
           className="w-full h-auto cursor-crosshair select-none"
           role="img"
           aria-label={
@@ -349,7 +362,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             );
           })}
 
-          {/* Sticking Point Vertical Marker in Torque Mode */}
+          {/* Sticking Point Vertical Marker */}
           {chartMode === 'torques' && (
             <g className="pointer-events-none">
               <line
@@ -358,7 +371,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
                 x2={toX(dynamicSummary.stickingPointProgress)}
                 y2={chartH - padB}
                 stroke="#E11D48"
-                strokeWidth={1.6}
+                strokeWidth={1.5}
                 strokeDasharray="4 3"
               />
               <rect
@@ -386,32 +399,47 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             </g>
           )}
 
-          {/* Curves */}
+          {/* Subtle Area Fill + Curves */}
           {activeSeries.map((s) => {
-            const d = s.points
+            const lineD = s.points
               .map(
                 (pt, i) =>
                   `${i === 0 ? 'M' : 'L'} ${toX(pt.t).toFixed(1)} ${toY(pt.val).toFixed(1)}`
               )
               .join(' ');
+            const areaD = `${lineD} L ${toX(1).toFixed(1)} ${(chartH - padB).toFixed(1)} L ${toX(0).toFixed(1)} ${(chartH - padB).toFixed(1)} Z`;
             return (
-              <path
-                key={s.id}
-                d={d}
-                fill="none"
-                stroke={s.color}
-                strokeWidth={2.2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
+              <g key={s.id}>
+                <path d={areaD} fill={s.color} fillOpacity={0.05} />
+                <path
+                  d={lineD}
+                  fill="none"
+                  stroke={s.color}
+                  strokeWidth={2.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
             );
           })}
 
-          {/* Active Playhead Scrub Cursor */}
+          {/* Hover Crosshair & Active Playhead Scrub Cursor */}
+          {hoverProgress !== null && (
+            <line
+              x1={toX(hoverProgress)}
+              y1={padT}
+              x2={toX(hoverProgress)}
+              y2={chartH - padB}
+              stroke="#64748B"
+              strokeWidth={1}
+              strokeDasharray="2 2"
+            />
+          )}
+
           <line
-            x1={toX(progress)}
+            x1={toX(displayProgress)}
             y1={padT}
-            x2={toX(progress)}
+            x2={toX(displayProgress)}
             y2={chartH - padB}
             stroke="#0F172A"
             strokeWidth={1.5}
@@ -419,12 +447,12 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           {activeSeries.map((s) => {
             const curVal =
               chartMode === 'angles'
-                ? currentFrame.angles.find((a) => a.id === s.id)?.degrees ?? 0
-                : currentFrame.torques.find((t) => t.id === s.id)?.torqueNm ?? 0;
+                ? inspectFrame.angles.find((a) => a.id === s.id)?.degrees ?? 0
+                : inspectFrame.torques.find((t) => t.id === s.id)?.torqueNm ?? 0;
             return (
               <circle
                 key={s.id}
-                cx={toX(progress)}
+                cx={toX(displayProgress)}
                 cy={toY(curVal)}
                 r={4}
                 fill={s.color}
@@ -435,17 +463,17 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           })}
         </svg>
 
-        {/* Mechanical Work & Sticking Point Quantitative Strip */}
-        <div className="grid grid-cols-3 gap-3 pt-2 border-t border-slate-100">
-          <div className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+        {/* Hairline-Divided Quantitative Strip */}
+        <div className="grid grid-cols-3 divide-x divide-slate-200/80 py-2.5 border-y border-slate-100">
+          <div className="pr-3">
             <div className="text-[11px] text-slate-500">Lavoro Meccanico</div>
             <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-              {dynamicSummary.mechanicalWorkJ.toFixed(0)}{' '}
-              <span className="text-[11px] font-normal text-slate-500">J / rep</span>
+              {dynamicSummary.mechanicalWorkJ.toFixed(0)}
+              <span className="text-[11px] font-normal text-slate-400 ml-1">J / rep</span>
             </div>
           </div>
 
-          <div className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+          <div className="px-3">
             <div className="text-[11px] text-slate-500">Sticking Point</div>
             <div className="text-sm font-mono font-semibold tabular-nums text-rose-700 mt-0.5">
               {(dynamicSummary.stickingPointProgress * 100).toFixed(0)}%{' '}
@@ -455,13 +483,13 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             </div>
           </div>
 
-          <div className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+          <div className="pl-3">
             <div className="text-[11px] text-slate-500 truncate">
               Picco {primaryPeakTorque ? primaryPeakTorque.label.split(' ')[0] : 'Coppia'}
             </div>
             <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-              {primaryPeakTorque ? primaryPeakTorque.peakNm.toFixed(0) : '0'}{' '}
-              <span className="text-[11px] font-normal text-slate-500">N·m</span>
+              {primaryPeakTorque ? primaryPeakTorque.peakNm.toFixed(0) : '0'}
+              <span className="text-[11px] font-normal text-slate-400 ml-1">N·m</span>
             </div>
           </div>
         </div>
@@ -477,7 +505,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             Confronto ROM & Lavoro sui Fondamentali
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
-            Riepilogo calcolato sulle tue misure ({anthro.heightCm} cm · {anthro.bodyWeightKg} kg). Clicca una riga per simularla.
+            Riepilogo sulle tue misure ({anthro.heightCm} cm · {anthro.bodyWeightKg} kg). Clicca una riga per simularla.
           </p>
         </div>
 
@@ -526,10 +554,10 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           </table>
         </div>
 
-        {/* Selected Exercise Peak Angle Summary */}
-        <div className="mt-auto pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 gap-3">
-          {analysis.keyAnglesAtPeak.map((item) => (
-            <div key={item.label} className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+        {/* Hairline-Divided Selected Exercise Peak Angle Summary */}
+        <div className="mt-auto pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-3 divide-x divide-slate-200/80">
+          {analysis.keyAnglesAtPeak.map((item, idx) => (
+            <div key={item.label} className={idx === 0 ? 'pr-3' : 'px-3'}>
               <div className="text-[11px] text-slate-500 truncate">{item.label}</div>
               <div className="text-base font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
                 {item.valueDeg.toFixed(0)}°

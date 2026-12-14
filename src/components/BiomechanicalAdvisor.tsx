@@ -23,7 +23,7 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
       ? 'text-emerald-700'
       : profile.dominance === 'quad'
       ? 'text-blue-700'
-      : 'text-slate-800';
+      : 'text-slate-900';
 
   return (
     <section
@@ -33,7 +33,7 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
     >
       {/* Top Diagnostic Banner: Hip Dominant vs Quad Dominant */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-5">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-5">
           <div className="max-w-3xl">
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <Compass className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
@@ -49,31 +49,31 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
             </p>
           </div>
 
-          {/* Quantitative Ratios Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
-            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
-              <div className="text-[11px] text-slate-500">Leva Anca (Squat)</div>
-              <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                {profile.indices.squatHipMomentArmCm.toFixed(1)}{' '}
-                <span className="text-[11px] font-normal text-slate-400">cm</span>
+          {/* Hairline-Divided Quantitative Ratios Strip (no nested cards) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 border-t sm:border-t-0 sm:border-l border-slate-200 pt-3 sm:pt-0 sm:pl-5 shrink-0">
+            <div className="py-1 sm:py-0 sm:pr-4">
+              <div className="text-[11px] text-slate-500 whitespace-nowrap">Leva Anca (Squat)</div>
+              <div className="text-base font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                {profile.indices.squatHipMomentArmCm.toFixed(1)}
+                <span className="text-[11px] font-normal text-slate-400 ml-1">cm</span>
               </div>
             </div>
-            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
-              <div className="text-[11px] text-slate-500">Leva Ginocchio</div>
-              <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
-                {profile.indices.squatKneeMomentArmCm.toFixed(1)}{' '}
-                <span className="text-[11px] font-normal text-slate-400">cm</span>
+            <div className="py-1 sm:py-0 sm:px-4">
+              <div className="text-[11px] text-slate-500 whitespace-nowrap">Leva Ginocchio</div>
+              <div className="text-base font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+                {profile.indices.squatKneeMomentArmCm.toFixed(1)}
+                <span className="text-[11px] font-normal text-slate-400 ml-1">cm</span>
               </div>
             </div>
-            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
-              <div className="text-[11px] text-slate-500">Femore / Busto</div>
-              <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+            <div className="py-1 sm:py-0 sm:px-4">
+              <div className="text-[11px] text-slate-500 whitespace-nowrap">Femore / Busto</div>
+              <div className="text-base font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
                 {profile.indices.femurTorsoRatio.toFixed(2)}
               </div>
             </div>
-            <div className="bg-slate-50 border border-slate-200/80 rounded-lg px-3 py-2">
-              <div className="text-[11px] text-slate-500">Tibia / Femore</div>
-              <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
+            <div className="py-1 sm:py-0 sm:pl-4">
+              <div className="text-[11px] text-slate-500 whitespace-nowrap">Tibia / Femore</div>
+              <div className="text-base font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
                 {profile.indices.tibiaFemurRatio.toFixed(2)}
               </div>
             </div>
@@ -81,7 +81,7 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
         </div>
 
         {/* Continuous Quad <-> Balanced <-> Hip Dominance Scale */}
-        <div className="pt-1">
+        <div className="pt-2 border-t border-slate-100">
           <div className="flex items-center justify-between text-xs font-medium text-slate-600 mb-2">
             <span className={profile.dominance === 'quad' ? 'text-blue-700 font-semibold' : ''}>
               Quad Dominant
@@ -96,12 +96,10 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
           </div>
 
           <div className="relative h-2.5 rounded-full bg-gradient-to-r from-blue-200 via-slate-200 to-emerald-200">
-            {/* Center tick */}
             <div
               className="absolute top-0 bottom-0 left-1/2 w-px bg-slate-400/70"
               aria-hidden="true"
             />
-            {/* User marker */}
             <div
               className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-slate-900 border-2 border-white shadow-sm transition-all duration-200"
               style={{ left: `${markerPercent}%` }}
@@ -147,10 +145,10 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
 
             <p className="text-xs text-slate-600 leading-relaxed">{rec.rationale}</p>
 
-            {/* Direct Side-by-Side Quantitative Comparison */}
-            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
-              {rec.metricsComparison.map((mc) => (
-                <div key={mc.label} className="bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-2">
+            {/* Hairline-Divided Side-by-Side Comparison (zero nested cards) */}
+            <div className="grid grid-cols-2 divide-x divide-slate-200/80 py-2.5 border-y border-slate-100">
+              {rec.metricsComparison.map((mc, idx) => (
+                <div key={mc.label} className={idx === 0 ? 'pr-3' : 'pl-3'}>
                   <div className="text-[11px] text-slate-500">{mc.label}</div>
                   <div className="text-xs font-mono font-semibold tabular-nums text-slate-900 mt-0.5">
                     {mc.primaryValue}
@@ -163,7 +161,7 @@ export const BiomechanicalAdvisor: React.FC<BiomechanicalAdvisorProps> = ({
             </div>
 
             {/* Actionable Coaching Cues */}
-            <ul className="flex flex-col gap-1.5 pt-1 text-xs text-slate-600">
+            <ul className="flex flex-col gap-1.5 text-xs text-slate-600">
               {rec.practicalTips.map((tip, idx) => (
                 <li key={idx} className="flex items-start gap-2">
                   <CheckCircle2
