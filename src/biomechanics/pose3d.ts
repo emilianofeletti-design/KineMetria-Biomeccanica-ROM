@@ -1,5 +1,11 @@
-import { solveExerciseFrame, solveFrontalFrame } from './kinematics';
-import { Anthropometrics, ExerciseId, ExerciseSettings, KinematicFrame } from './types';
+import {
+  cycleToDepth,
+  solveArm3DWithTargetZ,
+  solveExerciseFrame,
+  solveFrontalFrame,
+  solveTwoLinkIK,
+} from './kinematics';
+import { Anthropometrics, ExerciseId, ExerciseSettings, KinematicFrame, Point2D } from './types';
 
 export interface Vec3 {
   x: number;
@@ -17,6 +23,7 @@ export interface Pose3D {
   com: Vec3;
   lumbarCurveOffsetM: number;
   footAngleDeg: number;
+  barRollRad: number;
   pelvisCenter: Vec3;
   thoraxCenter: Vec3;
   neckBase: Vec3;
@@ -38,13 +45,104 @@ export interface Pose3D {
 const CM_TO_M = 0.01;
 const DEG_TO_RAD = Math.PI / 180;
 
-function pairFromSagAndZ(xCm: number, yCm: number, halfZCm: number): BilateralPair {
-  const x = xCm * CM_TO_M;
-  const y = yCm * CM_TO_M;
-  const z = Math.abs(halfZCm) * CM_TO_M;
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function clampDistToAnnulus(origin: Point2D, target: Point2D, minR: number, maxR: number): Point2D {
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const d = Math.hypot(dx, dy);
+  if (d < 1e-4) return { x: origin.x, y: origin.y + minR };
+  if (d < minR) {
+    const s = minR / d;
+    return { x: origin.x + dx * s, y: origin.y + dy * s };
+  }
+  if (d > maxR) {
+    const s = maxR / d;
+    return { x: origin.x + dx * s, y: origin.y + dy * s };
+  }
+  return target;
+}
+
+function solveAsymmetricSideArm(
+  exerciseId: ExerciseId,
+  anthro: Anthropometrics,
+  depthFactor: number,
+  shSag: Point2D,
+  shZ: number,
+  wrSag: Point2D,
+  wrZ: number,
+  targetElbowZ: number
+): { shoulder: Vec3; elbow: Vec3; wrist: Vec3 } {
+  const L1 = anthro.upperArmCm;
+  const L2 = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
+  let sx = shSag.x;
+  let sy = shSag.y;
+  let sz = shZ;
+  let wx = wrSag.x;
+  let wy = wrSag.y;
+  let wz = wrZ;
+
+  const dx = wx - sx;
+  const dy = wy - sy;
+  const dz = wz - sz;
+  const dist3 = Math.hypot(dx, dy, dz);
+  const minD = Math.max(4, Math.abs(L1 - L2) + 0.45);
+  const maxD = L1 + L2 - 0.15;
+  if (dist3 > maxD && dist3 > 1e-4) {
+    const scale = maxD / dist3;
+    if (exerciseId === 'pullup') {
+      sx = wx - dx * scale;
+      sy = wy - dy * scale;
+      sz = wz - dz * scale;
+    } else {
+      wx = sx + dx * scale;
+      wy = sy + dy * scale;
+      wz = sz + dz * scale;
+    }
+  } else if (dist3 < minD && dist3 > 1e-4) {
+    const scale = minD / dist3;
+    wx = sx + dx * scale;
+    wy = sy + dy * scale;
+    wz = sz + dz * scale;
+  }
+
+  const poleX =
+    exerciseId === 'squat'
+      ? -0.55
+      : exerciseId === 'deadlift'
+      ? -0.5
+      : exerciseId === 'bench'
+      ? -0.3
+      : exerciseId === 'pullup'
+      ? 0.35
+      : 0.55 - 0.33 * depthFactor;
+  const poleY =
+    exerciseId === 'deadlift'
+      ? -0.1
+      : exerciseId === 'ohp'
+      ? -0.9 + 0.55 * depthFactor
+      : -0.95;
+
+  const solved = solveArm3DWithTargetZ(
+    sx,
+    sy,
+    sz,
+    wx,
+    wy,
+    wz,
+    L1,
+    L2,
+    poleX,
+    poleY,
+    targetElbowZ
+  );
+
   return {
-    left: { x, y, z: -z },
-    right: { x, y, z },
+    shoulder: { x: sx * CM_TO_M, y: sy * CM_TO_M, z: sz * CM_TO_M },
+    elbow: { x: solved.x * CM_TO_M, y: solved.y * CM_TO_M, z: solved.z * CM_TO_M },
+    wrist: { x: wx * CM_TO_M, y: wy * CM_TO_M, z: wz * CM_TO_M },
   };
 }
 
@@ -56,17 +154,13 @@ export function solvePose3D(
   exerciseId: ExerciseId,
   anthro: Anthropometrics,
   settings: ExerciseSettings,
-  progress: number
+  progress: number,
+  customPose?: { overrideFrame?: KinematicFrame; customElbowZCm?: number }
 ): Pose3D {
-  const frame = solveExerciseFrame(exerciseId, anthro, settings, progress);
-  const frontal = solveFrontalFrame(exerciseId, anthro, settings, progress);
-
-  const shoulderHalfZ = frontal.shoulders[1].x;
-  const elbowHalfZ = frontal.elbows[1].x;
-  const wristHalfZ = frontal.wrists[1].x;
-  const hipHalfZ = frontal.hips[1].x;
-  const kneeHalfZ = frontal.knees[1].x;
-  const ankleHalfZ = frontal.ankles[1].x;
+  const frame =
+    customPose?.overrideFrame ?? solveExerciseFrame(exerciseId, anthro, settings, progress);
+  const frontal = solveFrontalFrame(exerciseId, anthro, settings, frame.progress, customPose);
+  const depthFactor = cycleToDepth(frame.progress);
 
   const hipPt = frame.joints.hip;
   const shoulderPt = frame.joints.shoulder;
@@ -75,11 +169,8 @@ export function solvePose3D(
   const heelPt = frame.joints.footHeel ?? { x: anklePt.x - 5, y: 0 };
   const toePt = frame.joints.footToe ?? { x: anklePt.x + 15, y: 0 };
 
-  // True trigonometric 3D foot rotation around each ankle vertical axis:
-  // +footAngleDeg = extrarotazione (toes outward away from midline, heels inward),
-  // -footAngleDeg = intrarotazione (toes inward toward midline).
   const footAngleDeg =
-    exerciseId === 'pullup' ? 8 : Math.max(-15, Math.min(45, settings.footAngleDeg ?? 18));
+    exerciseId === 'pullup' ? 8 : clamp(settings.footAngleDeg ?? 18, -15, 45);
   const footRad = footAngleDeg * DEG_TO_RAD;
   const cosF = Math.cos(footRad);
   const sinF = Math.sin(footRad);
@@ -87,59 +178,181 @@ export function solvePose3D(
   const isBench = exerciseId === 'bench';
   const heelDx = heelPt.x - anklePt.x;
   const toeDx = toePt.x - anklePt.x;
-
-  // Standing (+X forward): positive angle swings toe toward +Z (right foot) and heel toward -Z.
-  // Supine Bench (-X forward): positive angle still swings toe outward (+Z on right foot).
   const dirSign = isBench ? -1 : 1;
+
+  const leftAnkleZ = frontal.ankles[0].x;
+  const rightAnkleZ = frontal.ankles[1].x;
+  const leftAnkleY = frontal.ankles[0].y;
+  const rightAnkleY = frontal.ankles[1].y;
+
+  const heelLiftL = frontal.heelLiftCm?.[0] ?? 0;
+  const heelLiftR = frontal.heelLiftCm?.[1] ?? 0;
+  const baseShoeHeel = exerciseId === 'squat' ? clamp(settings.squatHeelLiftCm || 0, 0, 2.5) : 0;
+
+  const leftHeelX = anklePt.x + heelDx * cosF;
   const rightHeelX = anklePt.x + heelDx * cosF;
+  const leftToeX = anklePt.x + toeDx * cosF;
   const rightToeX = anklePt.x + toeDx * cosF;
-  const rightHeelZ = Math.max(4.5, ankleHalfZ + dirSign * heelDx * sinF);
-  const rightToeZ = Math.max(4.5, ankleHalfZ + dirSign * toeDx * sinF);
+  const leftHeelZ = Math.min(-4.5, leftAnkleZ - dirSign * heelDx * sinF);
+  const rightHeelZ = Math.max(4.5, rightAnkleZ + dirSign * heelDx * sinF);
+  const leftToeZ = Math.min(-4.5, leftAnkleZ - dirSign * toeDx * sinF);
+  const rightToeZ = Math.max(4.5, rightAnkleZ + dirSign * toeDx * sinF);
 
   const footHeels: BilateralPair = {
-    left: { x: rightHeelX * CM_TO_M, y: heelPt.y * CM_TO_M, z: -rightHeelZ * CM_TO_M },
-    right: { x: rightHeelX * CM_TO_M, y: heelPt.y * CM_TO_M, z: rightHeelZ * CM_TO_M },
+    left: {
+      x: leftHeelX * CM_TO_M,
+      y: (exerciseId === 'squat' ? baseShoeHeel + heelLiftL : heelPt.y) * CM_TO_M,
+      z: leftHeelZ * CM_TO_M,
+    },
+    right: {
+      x: rightHeelX * CM_TO_M,
+      y: (exerciseId === 'squat' ? baseShoeHeel + heelLiftR : heelPt.y) * CM_TO_M,
+      z: rightHeelZ * CM_TO_M,
+    },
   };
   const footToes: BilateralPair = {
-    left: { x: rightToeX * CM_TO_M, y: toePt.y * CM_TO_M, z: -rightToeZ * CM_TO_M },
+    left: { x: leftToeX * CM_TO_M, y: toePt.y * CM_TO_M, z: leftToeZ * CM_TO_M },
     right: { x: rightToeX * CM_TO_M, y: toePt.y * CM_TO_M, z: rightToeZ * CM_TO_M },
   };
 
-  const pelvisCenter: Vec3 = {
-    x: hipPt.x * CM_TO_M,
-    y: hipPt.y * CM_TO_M,
-    z: 0,
-  };
+  // Detect any lateral or vertical asymmetry so both sides conserve exact 3D bone lengths
+  const pelvisZCm = frontal.pelvisCenter.x;
+  const neckZCm = frontal.neckBase.x;
+  const headZCm = frontal.head.x;
+  const barRollDeg = frontal.barRollDeg ?? 0;
 
-  const thoraxCenter: Vec3 = {
-    x: (hipPt.x + (shoulderPt.x - hipPt.x) * 0.66) * CM_TO_M,
-    y: (hipPt.y + (shoulderPt.y - hipPt.y) * 0.66) * CM_TO_M,
-    z: 0,
+  const hasLegAsym =
+    Math.abs(pelvisZCm) > 0.05 ||
+    Math.abs(frontal.knees[0].x + frontal.knees[1].x) > 0.05 ||
+    Math.abs(leftAnkleY - rightAnkleY) > 0.05;
+
+  let hips: BilateralPair;
+  let knees: BilateralPair;
+  let ankles: BilateralPair;
+
+  if (exerciseId === 'pullup') {
+    // Hanging legs shift uniformly with the pelvis laterally, preserving exact 3D length
+    hips = {
+      left: { x: hipPt.x * CM_TO_M, y: hipPt.y * CM_TO_M, z: frontal.hips[0].x * CM_TO_M },
+      right: { x: hipPt.x * CM_TO_M, y: hipPt.y * CM_TO_M, z: frontal.hips[1].x * CM_TO_M },
+    };
+    knees = {
+      left: { x: kneePt.x * CM_TO_M, y: kneePt.y * CM_TO_M, z: frontal.knees[0].x * CM_TO_M },
+      right: { x: kneePt.x * CM_TO_M, y: kneePt.y * CM_TO_M, z: frontal.knees[1].x * CM_TO_M },
+    };
+    ankles = {
+      left: { x: anklePt.x * CM_TO_M, y: anklePt.y * CM_TO_M, z: leftAnkleZ * CM_TO_M },
+      right: { x: anklePt.x * CM_TO_M, y: anklePt.y * CM_TO_M, z: rightAnkleZ * CM_TO_M },
+    };
+  } else {
+    const solveLegSide = (sideIdx: 0 | 1) => {
+      const hZ = frontal.hips[sideIdx].x;
+      const kZ = frontal.knees[sideIdx].x;
+      const aZ = frontal.ankles[sideIdx].x;
+      const aY = frontal.ankles[sideIdx].y;
+      const dZFem = kZ - hZ;
+      const dZTib = aZ - kZ;
+      const effFem = Math.sqrt(Math.max(64, anthro.femurCm * anthro.femurCm - dZFem * dZFem));
+      const effTib = Math.sqrt(Math.max(64, anthro.tibiaCm * anthro.tibiaCm - dZTib * dZTib));
+      const minR = Math.abs(effFem - effTib) + 0.15;
+      const maxR = effFem + effTib - 0.06;
+
+      if (isBench) {
+        const aSag = clampDistToAnnulus(hipPt, { x: anklePt.x, y: aY }, minR, maxR);
+        const kSag = solveTwoLinkIK(hipPt, aSag, effFem, effTib, -1);
+        return {
+          hip: { x: hipPt.x * CM_TO_M, y: hipPt.y * CM_TO_M, z: hZ * CM_TO_M },
+          knee: { x: kSag.x * CM_TO_M, y: kSag.y * CM_TO_M, z: kZ * CM_TO_M },
+          ankle: { x: aSag.x * CM_TO_M, y: aSag.y * CM_TO_M, z: aZ * CM_TO_M },
+        };
+      }
+      const aSag: Point2D = { x: anklePt.x, y: aY };
+      const hSag = clampDistToAnnulus(aSag, hipPt, minR, maxR);
+      const kSag = solveTwoLinkIK(aSag, hSag, effTib, effFem, -1);
+      return {
+        hip: { x: hSag.x * CM_TO_M, y: hSag.y * CM_TO_M, z: hZ * CM_TO_M },
+        knee: { x: kSag.x * CM_TO_M, y: kSag.y * CM_TO_M, z: kZ * CM_TO_M },
+        ankle: { x: aSag.x * CM_TO_M, y: aSag.y * CM_TO_M, z: aZ * CM_TO_M },
+      };
+    };
+
+    const leftLeg = solveLegSide(0);
+    const rightLeg = solveLegSide(1);
+    hips = { left: leftLeg.hip, right: rightLeg.hip };
+    knees = { left: leftLeg.knee, right: rightLeg.knee };
+    ankles = { left: leftLeg.ankle, right: rightLeg.ankle };
+  }
+
+  const hasArmAsym =
+    Math.abs(barRollDeg) > 0.05 ||
+    Math.abs(neckZCm) > 0.05 ||
+    Math.abs(frontal.elbows[0].x + frontal.elbows[1].x) > 0.05 ||
+    Math.abs(frontal.elbows[0].y - frontal.elbows[1].y) > 0.05;
+
+  const armL = solveAsymmetricSideArm(
+    exerciseId,
+    anthro,
+    depthFactor,
+    shoulderPt,
+    frontal.shoulders[0].x,
+    { x: frame.joints.wrist.x, y: frontal.wrists[0].y },
+    frontal.wrists[0].x,
+    frontal.elbows[0].x
+  );
+  const armR = solveAsymmetricSideArm(
+    exerciseId,
+    anthro,
+    depthFactor,
+    shoulderPt,
+    frontal.shoulders[1].x,
+    { x: frame.joints.wrist.x, y: frontal.wrists[1].y },
+    frontal.wrists[1].x,
+    frontal.elbows[1].x
+  );
+  const shoulders: BilateralPair = { left: armL.shoulder, right: armR.shoulder };
+  const elbows: BilateralPair = { left: armL.elbow, right: armR.elbow };
+  const wrists: BilateralPair = { left: armL.wrist, right: armR.wrist };
+
+  const pelvisCenter: Vec3 = {
+    x: ((hips.left.x + hips.right.x) * 0.5),
+    y: ((hips.left.y + hips.right.y) * 0.5),
+    z: pelvisZCm * CM_TO_M,
   };
 
   const neckBase: Vec3 = {
-    x: shoulderPt.x * CM_TO_M,
-    y: shoulderPt.y * CM_TO_M,
-    z: 0,
+    x: ((shoulders.left.x + shoulders.right.x) * 0.5),
+    y: ((shoulders.left.y + shoulders.right.y) * 0.5),
+    z: neckZCm * CM_TO_M,
+  };
+
+  const thoraxCenter: Vec3 = {
+    x: pelvisCenter.x + (neckBase.x - pelvisCenter.x) * 0.66,
+    y: pelvisCenter.y + (neckBase.y - pelvisCenter.y) * 0.66,
+    z: pelvisCenter.z + (neckBase.z - pelvisCenter.z) * 0.66,
   };
 
   const head: Vec3 = {
     x: frame.joints.head.x * CM_TO_M,
     y: frame.joints.head.y * CM_TO_M,
-    z: 0,
+    z: headZCm * CM_TO_M,
   };
 
   const com: Vec3 = {
     x: frame.com.x * CM_TO_M,
     y: frame.com.y * CM_TO_M,
-    z: 0,
+    z: (pelvisZCm * 0.52 + neckZCm * 0.48) * CM_TO_M,
   };
 
   const barCenter: Vec3 =
     exerciseId === 'pullup'
       ? { x: frame.joints.wrist.x * CM_TO_M, y: frame.joints.wrist.y * CM_TO_M, z: 0 }
-      : { x: frame.barPosition.x * CM_TO_M, y: frame.barPosition.y * CM_TO_M, z: 0 };
+      : {
+          x: frame.barPosition.x * CM_TO_M,
+          y: ((wrists.left.y + wrists.right.y) * 0.5),
+          z: 0,
+        };
 
+  const wristHalfZ = Math.max(Math.abs(frontal.wrists[0].x), Math.abs(frontal.wrists[1].x));
   const loadKg = settings.barbellLoadKg || 100;
   const plateRadiusM =
     exerciseId === 'deadlift'
@@ -152,16 +365,17 @@ export function solvePose3D(
     com,
     lumbarCurveOffsetM: (frame.lumbarCurveOffsetCm ?? 0) * CM_TO_M,
     footAngleDeg,
+    barRollRad: exerciseId === 'pullup' ? 0 : barRollDeg * DEG_TO_RAD,
     pelvisCenter,
     thoraxCenter,
     neckBase,
     head,
-    shoulders: pairFromSagAndZ(shoulderPt.x, shoulderPt.y, shoulderHalfZ),
-    elbows: pairFromSagAndZ(frame.joints.elbow.x, frame.joints.elbow.y, elbowHalfZ),
-    wrists: pairFromSagAndZ(frame.joints.wrist.x, frame.joints.wrist.y, wristHalfZ),
-    hips: pairFromSagAndZ(hipPt.x, hipPt.y, hipHalfZ),
-    knees: pairFromSagAndZ(kneePt.x, kneePt.y, kneeHalfZ),
-    ankles: pairFromSagAndZ(anklePt.x, anklePt.y, ankleHalfZ),
+    shoulders,
+    elbows,
+    wrists,
+    hips,
+    knees,
+    ankles,
     footHeels,
     footToes,
     barCenter,

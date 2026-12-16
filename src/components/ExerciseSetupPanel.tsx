@@ -690,6 +690,11 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             onChange={(v) => onSettingsChange({ ...settings, footAngleDeg: v })}
           />
         )}
+      </div>
+
+      {/* Group 2B: Real Joint Mobility Limits & L/R Bilateral Asymmetries */}
+      <div className="flex flex-col gap-4 pt-3.5 border-t border-slate-100">
+        <div className="text-xs font-semibold text-slate-800">Vincoli di Mobilità & Asimmetrie</div>
 
         {exerciseId === 'squat' && (
           <>
@@ -697,6 +702,7 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
               id="ankle-mob"
               label="Mobilità Caviglia (Dorsiflessione)"
               valueLabel={`${settings.ankleMobilityDeg}°`}
+              valueTone={settings.ankleMobilityDeg < 26 ? 'text-amber-700' : 'text-slate-900'}
               min={18}
               max={42}
               step={1}
@@ -719,6 +725,90 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             />
           </>
         )}
+
+        {(exerciseId === 'squat' || exerciseId === 'deadlift') && (
+          <PrecisionSlider
+            id="hip-mob"
+            label="Mobilità Anca (Flessione)"
+            valueLabel={`${settings.hipMobilityDeg ?? 125}°`}
+            valueTone={(settings.hipMobilityDeg ?? 125) < 110 ? 'text-amber-700' : 'text-slate-900'}
+            min={85}
+            max={135}
+            step={1}
+            value={settings.hipMobilityDeg ?? 125}
+            minCaption="85° Rigida"
+            maxCaption="135° Ampia"
+            onChange={(v) => onSettingsChange({ ...settings, hipMobilityDeg: v })}
+          />
+        )}
+
+        {(exerciseId === 'ohp' || exerciseId === 'bench' || exerciseId === 'pullup') && (
+          <PrecisionSlider
+            id="shoulder-mob"
+            label="Mobilità Spalla Overhead"
+            valueLabel={`${settings.shoulderMobilityDeg ?? 180}°`}
+            valueTone={
+              (settings.shoulderMobilityDeg ?? 180) < 166 ? 'text-amber-700' : 'text-slate-900'
+            }
+            min={145}
+            max={185}
+            step={1}
+            value={settings.shoulderMobilityDeg ?? 180}
+            minCaption="145° Limitata"
+            maxCaption="185° Piena"
+            onChange={(v) => onSettingsChange({ ...settings, shoulderMobilityDeg: v })}
+          />
+        )}
+
+        {(exerciseId === 'squat' || exerciseId === 'deadlift') && (
+          <PrecisionSlider
+            id="ankle-asym"
+            label="Asimmetria Caviglia (SX ↔ DX)"
+            valueLabel={
+              (settings.ankleAsymmetryDeg ?? 0) === 0
+                ? 'Simmetrica'
+                : (settings.ankleAsymmetryDeg ?? 0) < 0
+                ? `SX ${settings.ankleAsymmetryDeg}°`
+                : `DX +${settings.ankleAsymmetryDeg}°`
+            }
+            valueTone={
+              Math.abs(settings.ankleAsymmetryDeg ?? 0) >= 4
+                ? 'text-amber-700'
+                : 'text-slate-900'
+            }
+            min={-12}
+            max={12}
+            step={1}
+            value={settings.ankleAsymmetryDeg ?? 0}
+            minCaption="SX -12°"
+            maxCaption="DX +12°"
+            onChange={(v) => onSettingsChange({ ...settings, ankleAsymmetryDeg: v })}
+          />
+        )}
+
+        <PrecisionSlider
+          id="unilateral-bias"
+          label="Asimmetria Spinta / Carico (SX ↔ DX)"
+          valueLabel={
+            (settings.unilateralBiasPct ?? 0) === 0
+              ? '50 / 50'
+              : (settings.unilateralBiasPct ?? 0) < 0
+              ? `SX +${Math.abs(settings.unilateralBiasPct ?? 0)}%`
+              : `DX +${settings.unilateralBiasPct}%`
+          }
+          valueTone={
+            Math.abs(settings.unilateralBiasPct ?? 0) >= 6
+              ? 'text-amber-700'
+              : 'text-slate-900'
+          }
+          min={-25}
+          max={25}
+          step={1}
+          value={settings.unilateralBiasPct ?? 0}
+          minCaption="SX Dominante"
+          maxCaption="DX Dominante"
+          onChange={(v) => onSettingsChange({ ...settings, unilateralBiasPct: v })}
+        />
       </div>
 
       {/* Group 3: Technical Fault Simulator */}

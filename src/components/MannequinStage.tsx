@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -12,8 +12,10 @@ import {
   Crosshair,
   ChevronLeft,
   ChevronRight,
+  Move,
 } from 'lucide-react';
 import { AnatomyDisplayMode } from '../biomechanics/anatomyAtlas3d';
+import { DraggableJointId, InteractivePoseState } from '../biomechanics/interactiveIk';
 import { Mannequin3DViewport } from './Mannequin3DViewport';
 import { GhostOption } from './ExerciseSetupPanel';
 import {
@@ -52,6 +54,10 @@ interface MannequinStageProps {
   muscles: MuscleInfo[];
   highlightedMuscleId: string | null;
   onHighlightMuscle: (id: string | null) => void;
+  customPose: InteractivePoseState | null;
+  onJointDrag: (jointId: DraggableJointId, targetSagCm: Point2D, targetZCm?: number) => void;
+  onFrontalWidthDrag: (kind: 'grip' | 'stance', widthCm: number) => void;
+  onResetCustomPose: () => void;
 }
 
 type ViewMode = '3d' | 'sagittal' | 'split' | 'frontal';
@@ -115,6 +121,10 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   muscles,
   highlightedMuscleId,
   onHighlightMuscle,
+  customPose,
+  onJointDrag,
+  onFrontalWidthDrag,
+  onResetCustomPose,
 }) => {
   const [showAngles, setShowAngles] = useState(true);
   const [showLengths, setShowLengths] = useState(false);
@@ -123,6 +133,15 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   const [showCoM, setShowCoM] = useState(true);
   const [viewMode, setViewMode] = useState<ViewMode>('3d');
   const [displayMode, setDisplayMode] = useState<AnatomyDisplayMode>('ecorche');
+  const [hoveredSagJoint, setHoveredSagJoint] = useState<DraggableJointId | null>(null);
+  const [activeSagDrag, setActiveSagDrag] = useState<{
+    jointId: DraggableJointId;
+    offsetCm: Point2D;
+  } | null>(null);
+  const [hoveredFrontHandle, setHoveredFrontHandle] = useState<'grip' | 'stance' | null>(null);
+  const [activeFrontDrag, setActiveFrontDrag] = useState<'grip' | 'stance' | null>(null);
+  const sagSvgRef = useRef<SVGSVGElement | null>(null);
+  const frontSvgRef = useRef<SVGSVGElement | null>(null);
 
   const muscleMap = useMemo(() => {
     const map = new Map<string, MuscleInfo>();
@@ -136,8 +155,8 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   );
 
   const frame = useMemo(
-    () => solveExerciseFrame(exerciseId, anthro, settings, progress),
-    [exerciseId, anthro, settings, progress]
+    () => customPose?.frame ?? solveExerciseFrame(exerciseId, anthro, settings, progress),
+    [exerciseId, anthro, settings, progress, customPose]
   );
 
   const ghostFrame = useMemo(
@@ -151,8 +170,20 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   );
 
   const frontalFrame = useMemo(
-    () => solveFrontalFrame(exerciseId, anthro, settings, progress),
-    [exerciseId, anthro, settings, progress]
+    () =>
+      solveFrontalFrame(
+        exerciseId,
+        anthro,
+        settings,
+        frame.progress,
+        customPose
+          ? {
+              overrideFrame: customPose.frame,
+              customElbowZCm: customPose.customElbowZCm ?? customPose.resolvedElbowZCm,
+            }
+          : undefined
+      ),
+    [exerciseId, anthro, settings, frame, customPose]
   );
 
   const ghostFrontalFrame = useMemo(
@@ -186,6 +217,21 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   const scale = exerciseId === 'pullup' ? 1.46 : exerciseId === 'ohp' ? 1.52 : 1.9;
   const originX = exerciseId === 'bench' ? 430 : 370;
 
+  const clientToSagCm = (clientX: number, clientY: number): Point2D | null => {
+    const svg = sagSvgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    return {
+      x: (svgPt.x - originX) / scale,
+      y: (floorY - svgPt.y) / scale,
+    };
+  };
+
   const p = (pt?: Point2D) => (pt ? toSvgPoint(pt, originX, floorY, scale) : undefined);
 
   const hip = p(frame.joints.hip)!;
@@ -198,6 +244,7 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   const heel = p(frame.joints.footHeel);
   const toe = p(frame.joints.footToe);
   const barSvg = p(frame.barPosition)!;
+  const comSvg = p(frame.com)!;
 
   const gHip = ghostFrame ? p(ghostFrame.joints.hip) : undefined;
   const gShoulder = ghostFrame ? p(ghostFrame.joints.shoulder) : undefined;
@@ -253,8 +300,12 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
         opacity={getMuscleOpacity(m)}
         filter={shouldGlow ? `url(#${filterId})` : undefined}
         className="cursor-pointer transition-opacity duration-150"
-        onMouseEnter={() => onHighlightMuscle(id)}
-        onMouseLeave={() => onHighlightMuscle(null)}
+        onMouseEnter={() => {
+          if (!activeSagDrag && !activeFrontDrag) onHighlightMuscle(id);
+        }}
+        onMouseLeave={() => {
+          if (!activeSagDrag && !activeFrontDrag) onHighlightMuscle(null);
+        }}
         onClick={() => onHighlightMuscle(isHighlighted ? null : id)}
       >
         <title>{`${m.name} (${m.intensityPercent}% · ${m.roleLabel})`}</title>
@@ -359,27 +410,27 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
             />
           )}
 
-        {/* Erector Spinae (posterior lower/mid torso) */}
-        {erectorM &&
-          renderMuscleShape(
-            'erector',
-            <path
-              d={buildMuscleBellyPath(hip, shoulder, 0.06, 0.78, 3.5, 10.5, postTorsoSide)}
-              fill={erectorM.color}
-              stroke={erectorM.strokeColor}
-              strokeWidth={1.2}
-            />
-          )}
-
         {/* Latissimus Dorsi (broad posterior/lateral back) */}
         {latM &&
           renderMuscleShape(
             'lats',
             <path
-              d={buildMuscleBellyPath(hip, shoulder, 0.24, 0.9, 2.5, 14.5, postTorsoSide)}
+              d={buildMuscleBellyPath(hip, shoulder, 0.34, 0.9, 3.0, 14.5, postTorsoSide)}
               fill={latM.color}
               stroke={latM.strokeColor}
               strokeWidth={1.3}
+            />
+          )}
+
+        {/* Erector Spinae (posterior lower/mid lumbar column) */}
+        {erectorM &&
+          renderMuscleShape(
+            'erector',
+            <path
+              d={buildMuscleBellyPath(hip, shoulder, 0.06, 0.74, 2.5, 9.8, postTorsoSide)}
+              fill={erectorM.color}
+              stroke={erectorM.strokeColor}
+              strokeWidth={1.2}
             />
           )}
 
@@ -581,6 +632,32 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   const fScale = exerciseId === 'pullup' ? 1.46 : exerciseId === 'ohp' ? 1.52 : 1.72;
   const fp = (pt: Point2D) => toSvgPoint(pt, fOriginX, fFloorY, fScale);
 
+  const clientToFrontCm = (clientX: number, clientY: number): Point2D | null => {
+    const svg = frontSvgRef.current;
+    if (!svg) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const svgPt = pt.matrixTransform(ctm.inverse());
+    return {
+      x: (svgPt.x - fOriginX) / fScale,
+      y: (fFloorY - svgPt.y) / fScale,
+    };
+  };
+
+  const JOINT_DISPLAY_NAMES: Record<DraggableJointId, string> = {
+    hip: 'Anca / Bacino',
+    knee: 'Ginocchio',
+    shoulder: 'Spalla / Busto',
+    elbow: 'Gomito',
+    wrist: 'Polso',
+    bar: 'Bilanciere / Mano',
+    head: 'Testa / Collo',
+    ankle: exerciseId === 'pullup' ? 'Piedi / Gambe' : 'Caviglia',
+  };
+
   const renderFrontalSkeleton = (
     ff: ReturnType<typeof solveFrontalFrame>,
     isGhost: boolean
@@ -676,42 +753,47 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
 
             {/* Pectorals */}
             {pecM &&
-              renderMuscleShape(
-                'pectorals',
-                <>
-                  <ellipse
-                    cx={(lSh.x + fOriginX) / 2 - 1}
-                    cy={lSh.y + torsoH * 0.24}
-                    rx={Math.max(8, Math.abs(fOriginX - lSh.x) * 0.44)}
-                    ry={Math.max(6, torsoH * 0.16)}
-                    fill={pecM.color}
-                    stroke={pecM.strokeColor}
-                    strokeWidth={1.1}
-                  />
-                  <ellipse
-                    cx={(rSh.x + fOriginX) / 2 + 1}
-                    cy={rSh.y + torsoH * 0.24}
-                    rx={Math.max(8, Math.abs(rSh.x - fOriginX) * 0.44)}
-                    ry={Math.max(6, torsoH * 0.16)}
-                    fill={pecM.color}
-                    stroke={pecM.strokeColor}
-                    strokeWidth={1.1}
-                  />
-                </>,
-                '-frontal',
-                'frontalMuscleGlow'
-              )}
+              (() => {
+                const chestMidX = (lSh.x + rSh.x) * 0.5;
+                return renderMuscleShape(
+                  'pectorals',
+                  <>
+                    <ellipse
+                      cx={(lSh.x + chestMidX) / 2 - 1}
+                      cy={lSh.y + torsoH * 0.24}
+                      rx={Math.max(8, Math.abs(chestMidX - lSh.x) * 0.44)}
+                      ry={Math.max(6, torsoH * 0.16)}
+                      fill={pecM.color}
+                      stroke={pecM.strokeColor}
+                      strokeWidth={1.1}
+                    />
+                    <ellipse
+                      cx={(rSh.x + chestMidX) / 2 + 1}
+                      cy={rSh.y + torsoH * 0.24}
+                      rx={Math.max(8, Math.abs(rSh.x - chestMidX) * 0.44)}
+                      ry={Math.max(6, torsoH * 0.16)}
+                      fill={pecM.color}
+                      stroke={pecM.strokeColor}
+                      strokeWidth={1.1}
+                    />
+                  </>,
+                  '-frontal',
+                  'frontalMuscleGlow'
+                );
+              })()}
 
             {/* Core or Erector Spinae center torso column */}
             {(coreM || erectorM) &&
               (() => {
                 const target = coreM ?? erectorM!;
+                const torsoMidX = (lSh.x + rSh.x + lHip.x + rHip.x) * 0.25;
+                const halfHipSpan = Math.max(8, Math.abs(rHip.x - lHip.x) * 0.29);
                 return renderMuscleShape(
                   target.id,
                   <rect
-                    x={fOriginX - Math.max(8, Math.abs(lHip.x - fOriginX) * 0.58)}
-                    y={lSh.y + torsoH * 0.36}
-                    width={Math.max(16, Math.abs(lHip.x - fOriginX) * 1.16)}
+                    x={torsoMidX - halfHipSpan}
+                    y={(lSh.y + rSh.y) * 0.5 + torsoH * 0.36}
+                    width={halfHipSpan * 2}
                     height={Math.max(12, torsoH * 0.52)}
                     rx={5}
                     fill={target.color}
@@ -835,55 +917,196 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
           </g>
         )}
 
-        {/* Barbell shaft & plates */}
-        {exerciseId !== 'pullup' ? (
+        {/* Lateral Pelvis Shift & Heel Lift Indicator */}
+        {!isGhost && Math.abs(ff.pelvisCenter.x) > 0.6 && (
           <g>
             <line
-              x1={fOriginX - ff.barHalfWidthCm * fScale}
-              y1={barY}
-              x2={fOriginX + ff.barHalfWidthCm * fScale}
-              y2={barY}
-              stroke={isGhost ? '#D97706' : '#1E293B'}
-              strokeWidth={isGhost ? 2.5 : 4}
-              strokeDasharray={isGhost ? '4 3' : undefined}
-              strokeLinecap="round"
+              x1={fOriginX + ff.pelvisCenter.x * fScale}
+              y1={Math.min(lHip.y, rHip.y)}
+              x2={fOriginX + ff.pelvisCenter.x * fScale}
+              y2={fFloorY}
+              stroke="#D97706"
+              strokeWidth={1.4}
+              strokeDasharray="3 3"
+              opacity={0.78}
             />
-            {!isGhost && (
-              <>
-                <rect
-                  x={fOriginX - ff.barHalfWidthCm * fScale - 4}
-                  y={barY - 21 * fScale * 0.72}
-                  width={7}
-                  height={42 * fScale * 0.72}
-                  rx={2}
-                  fill="#0F172A"
-                />
-                <rect
-                  x={fOriginX + ff.barHalfWidthCm * fScale - 3}
-                  y={barY - 21 * fScale * 0.72}
-                  width={7}
-                  height={42 * fScale * 0.72}
-                  rx={2}
-                  fill="#0F172A"
-                />
-              </>
-            )}
-          </g>
-        ) : null}
-
-        {/* Joint Pins */}
-        {!isGhost &&
-          [lSh, rSh, lEl, rEl, lWr, rWr, lHip, rHip, lKn, rKn, lAn, rAn].map((pt, idx) => (
             <circle
-              key={idx}
-              cx={pt.x}
-              cy={pt.y}
-              r={4.2}
-              fill="#FFFFFF"
-              stroke="#0F172A"
-              strokeWidth={1.8}
+              cx={fOriginX + ff.pelvisCenter.x * fScale}
+              cy={(lHip.y + rHip.y) * 0.5}
+              r={4}
+              fill="#D97706"
+              stroke="#FFFFFF"
+              strokeWidth={1.2}
             />
-          ))}
+            <text
+              x={fOriginX + ff.pelvisCenter.x * fScale}
+              y={fFloorY - 8}
+              textAnchor="middle"
+              className="text-[10px] font-mono font-bold fill-amber-700"
+            >
+              Shift {ff.pelvisCenter.x >= 0 ? '+' : ''}
+              {ff.pelvisCenter.x.toFixed(1)} cm
+            </text>
+          </g>
+        )}
+
+        {/* Barbell shaft & plates (tilts on Frontal plane during asymmetrical drive) */}
+        {exerciseId !== 'pullup' ? (() => {
+          const barRollDeg = ff.barRollDeg ?? 0;
+          const rollRad = (barRollDeg * Math.PI) / 180;
+          const barLeftX = fOriginX - ff.barHalfWidthCm * fScale;
+          const barRightX = fOriginX + ff.barHalfWidthCm * fScale;
+          const barLeftY = barY + ff.barHalfWidthCm * Math.sin(rollRad) * fScale;
+          const barRightY = barY - ff.barHalfWidthCm * Math.sin(rollRad) * fScale;
+          const plateH = 42 * fScale * 0.72;
+          return (
+            <g>
+              <line
+                x1={barLeftX}
+                y1={barLeftY}
+                x2={barRightX}
+                y2={barRightY}
+                stroke={isGhost ? '#D97706' : '#1E293B'}
+                strokeWidth={isGhost ? 2.5 : 4}
+                strokeDasharray={isGhost ? '4 3' : undefined}
+                strokeLinecap="round"
+              />
+              {!isGhost && (
+                <>
+                  <rect
+                    x={barLeftX - 4}
+                    y={barLeftY - plateH * 0.5}
+                    width={7}
+                    height={plateH}
+                    rx={2}
+                    fill="#0F172A"
+                    transform={`rotate(${(-barRollDeg).toFixed(2)} ${barLeftX} ${barLeftY})`}
+                  />
+                  <rect
+                    x={barRightX - 3}
+                    y={barRightY - plateH * 0.5}
+                    width={7}
+                    height={plateH}
+                    rx={2}
+                    fill="#0F172A"
+                    transform={`rotate(${(-barRollDeg).toFixed(2)} ${barRightX} ${barRightY})`}
+                  />
+                </>
+              )}
+            </g>
+          );
+        })() : null}
+
+        {/* Joint Pins (with direct Grip & Stance horizontal drag handles in Frontal view) */}
+        {!isGhost && (
+          <g>
+            {[lSh, rSh, lEl, rEl, lHip, rHip, lKn, rKn].map((pt, idx) => (
+              <circle
+                key={`fp-${idx}`}
+                cx={pt.x}
+                cy={pt.y}
+                r={4.2}
+                fill="#FFFFFF"
+                stroke="#0F172A"
+                strokeWidth={1.8}
+              />
+            ))}
+
+            {[lWr, rWr].map((pt, idx) => {
+              const active = hoveredFrontHandle === 'grip' || activeFrontDrag === 'grip';
+              return (
+                <g
+                  key={`fw-${idx}`}
+                  className={activeFrontDrag === 'grip' ? 'cursor-ew-resize' : 'cursor-grab'}
+                  style={{ touchAction: 'none' }}
+                  onPointerEnter={() => setHoveredFrontHandle('grip')}
+                  onPointerLeave={() => {
+                    if (!activeFrontDrag) setHoveredFrontHandle(null);
+                  }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+                    setActiveFrontDrag('grip');
+                  }}
+                >
+                  <title>Trascina orizzontalmente per regolare la larghezza presa</title>
+                  <circle cx={pt.x} cy={pt.y} r={14} fill="transparent" />
+                  {active && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={9}
+                      fill="#2563EB"
+                      fillOpacity={0.18}
+                      stroke="#2563EB"
+                      strokeWidth={1.4}
+                    />
+                  )}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={5}
+                    fill={active ? '#2563EB' : '#FFFFFF'}
+                    stroke={active ? '#FFFFFF' : '#2563EB'}
+                    strokeWidth={2}
+                  />
+                </g>
+              );
+            })}
+
+            {[lAn, rAn].map((pt, idx) => {
+              const canDragStance = exerciseId !== 'pullup';
+              const active = canDragStance && (hoveredFrontHandle === 'stance' || activeFrontDrag === 'stance');
+              return (
+                <g
+                  key={`fa-${idx}`}
+                  className={
+                    canDragStance
+                      ? activeFrontDrag === 'stance'
+                        ? 'cursor-ew-resize'
+                        : 'cursor-grab'
+                      : undefined
+                  }
+                  style={canDragStance ? { touchAction: 'none' } : undefined}
+                  onPointerEnter={() => canDragStance && setHoveredFrontHandle('stance')}
+                  onPointerLeave={() => {
+                    if (canDragStance && !activeFrontDrag) setHoveredFrontHandle(null);
+                  }}
+                  onPointerDown={(e) => {
+                    if (!canDragStance) return;
+                    e.stopPropagation();
+                    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+                    setActiveFrontDrag('stance');
+                  }}
+                >
+                  {canDragStance && (
+                    <title>Trascina orizzontalmente per regolare l’apertura dei piedi (stance)</title>
+                  )}
+                  {canDragStance && <circle cx={pt.x} cy={pt.y} r={14} fill="transparent" />}
+                  {active && (
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={9}
+                      fill="#059669"
+                      fillOpacity={0.18}
+                      stroke="#059669"
+                      strokeWidth={1.4}
+                    />
+                  )}
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={canDragStance ? 4.8 : 4.2}
+                    fill={active ? '#059669' : '#FFFFFF'}
+                    stroke={canDragStance ? (active ? '#FFFFFF' : '#059669') : '#0F172A'}
+                    strokeWidth={1.9}
+                  />
+                </g>
+              );
+            })}
+          </g>
+        )}
 
         {/* Primary Grip & Stance Dimension Callouts */}
         {!isGhost && (
@@ -993,21 +1216,30 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
 
         {/* Clean Visual Layer Toggles */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {viewMode === '3d' && (
+          {customPose && (
             <button
               type="button"
-              onClick={() => setShowCoM((v) => !v)}
-              aria-pressed={showCoM}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                showCoM
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
-              }`}
+              onClick={onResetCustomPose}
+              title="Ripristina posa automatica del ciclo"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 transition-colors whitespace-nowrap shrink-0"
             >
-              <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-              Baricentro
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Ripristina Auto
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowCoM((v) => !v)}
+            aria-pressed={showCoM}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              showCoM
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-white text-slate-500 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+            Baricentro
+          </button>
           <button
             type="button"
             onClick={() => setShowMuscles((v) => !v)}
@@ -1083,6 +1315,8 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
             highlightedMuscleId={highlightedMuscleId}
             onHighlightMuscle={onHighlightMuscle}
             ghostDeltaSummary={ghostDeltaSummary}
+            customPose={customPose}
+            onJointDrag={onJointDrag}
           />
         ) : (
         <div
@@ -1096,9 +1330,32 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
           {viewMode !== 'frontal' && (
             <div className={`relative ${viewMode === 'split' ? 'lg:col-span-8' : 'w-full'}`}>
               <div className="absolute top-3 left-4 z-10 pointer-events-none flex flex-col gap-0.5">
-                <div className="text-[11px] font-medium text-slate-500">
-                  Vista Sagittale ·{' '}
-                  <span className="font-mono text-slate-700">{(progress * 100).toFixed(0)}%</span>
+                <div className="flex items-center gap-2 text-[11px] font-medium text-slate-500">
+                  <span>
+                    Vista Sagittale ·{' '}
+                    <span className="font-mono text-slate-700">{(progress * 100).toFixed(0)}%</span>
+                  </span>
+                  {showCoM && exerciseId !== 'bench' && (
+                    <span className="font-mono tabular-nums text-slate-700">
+                      · CoM {frame.com.x >= 0 ? '+' : ''}
+                      {frame.com.x.toFixed(1)} cm{' '}
+                      <span
+                        className={
+                          Math.abs(frame.com.x) <= 5.5
+                            ? 'font-sans font-semibold text-emerald-700'
+                            : Math.abs(frame.com.x) <= 9.5
+                            ? 'font-sans font-semibold text-amber-700'
+                            : 'font-sans font-semibold text-red-700'
+                        }
+                      >
+                        {Math.abs(frame.com.x) <= 5.5
+                          ? 'Centrato'
+                          : Math.abs(frame.com.x) <= 9.5
+                          ? 'Deriva'
+                          : 'Fuori asse'}
+                      </span>
+                    </span>
+                  )}
                 </div>
                 <div className="text-sm font-semibold text-slate-900">{frame.phaseLabel}</div>
                 {ghostDeltaSummary && (
@@ -1121,13 +1378,35 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
                 )}
               </div>
 
-              {/* 2D Sagittal Top-Right is now controlled cleanly from the unified Stage Header Bar */}
+              {(activeSagDrag || hoveredSagJoint) && (
+                <div className="absolute top-3 right-3 z-10 pointer-events-none inline-flex items-center gap-1.5 bg-slate-900/90 text-white text-[11px] font-medium px-2.5 py-1 rounded-md shadow-xs">
+                  <Move className="w-3 h-3 text-blue-300" aria-hidden="true" />
+                  <span>
+                    {activeSagDrag
+                      ? `Trascinando: ${JOINT_DISPLAY_NAMES[activeSagDrag.jointId]}`
+                      : `Trascina snodo: ${JOINT_DISPLAY_NAMES[hoveredSagJoint!]}`}
+                  </span>
+                </div>
+              )}
 
               <svg
+                ref={sagSvgRef}
                 viewBox={`0 0 ${svgW} ${svgH}`}
                 className="w-full h-auto max-h-[470px] block select-none"
                 role="img"
                 aria-label={`Simulazione biomeccanica sagittale ${analysis.name}`}
+                style={{ touchAction: activeSagDrag ? 'none' : 'auto' }}
+                onPointerMove={(e) => {
+                  if (!activeSagDrag) return;
+                  const ptCm = clientToSagCm(e.clientX, e.clientY);
+                  if (!ptCm) return;
+                  onJointDrag(activeSagDrag.jointId, {
+                    x: ptCm.x + activeSagDrag.offsetCm.x,
+                    y: ptCm.y + activeSagDrag.offsetCm.y,
+                  });
+                }}
+                onPointerUp={() => setActiveSagDrag(null)}
+                onPointerCancel={() => setActiveSagDrag(null)}
               >
                 <defs>
                   <pattern
@@ -1218,6 +1497,31 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
                     />
                   </g>
                 )}
+
+                {exerciseId === 'squat' &&
+                  settings.squatHeelLiftCm === 0 &&
+                  heel &&
+                  Math.max(frame.compensation?.leftHeelLiftCm ?? 0, frame.compensation?.rightHeelLiftCm ?? 0) > 0.45 && (
+                    <g>
+                      <line
+                        x1={heel.x}
+                        y1={heel.y + 1}
+                        x2={heel.x}
+                        y2={floorY}
+                        stroke="#D97706"
+                        strokeWidth={1.8}
+                        strokeDasharray="2 2"
+                      />
+                      <text
+                        x={heel.x - 6}
+                        y={(heel.y + floorY) * 0.5 + 3}
+                        textAnchor="end"
+                        className="text-[9px] font-mono font-semibold fill-amber-700"
+                      >
+                        +{Math.max(frame.compensation?.leftHeelLiftCm ?? 0, frame.compensation?.rightHeelLiftCm ?? 0).toFixed(1)} cm
+                      </text>
+                    </g>
+                  )}
 
                 {exerciseId === 'bench' && (
                   <g>
@@ -1463,42 +1767,206 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
 
                 {showAngles && frame.angles.map((ang) => renderJointAngleOverlay(ang))}
 
-                {[ankle, knee, hip, shoulder, elbow, wrist]
-                  .filter((pt): pt is Point2D => Boolean(pt))
-                  .map((pt, i) => (
-                    <circle key={i} cx={pt.x} cy={pt.y} r={5.5} fill="#FFFFFF" stroke="#0F172A" strokeWidth={2.2} />
-                  ))}
-
-                {exerciseId !== 'pullup' && (
-                  <g>
-                    {exerciseId === 'deadlift' ? (
-                      <>
-                        <circle
-                          cx={barSvg.x}
-                          cy={barSvg.y}
-                          r={Math.min(22.5, settings.deadliftPlateRadiusCm) * scale}
-                          fill="#1E293B"
-                          fillOpacity={0.14}
-                          stroke="#1E293B"
-                          strokeWidth={3}
-                        />
-                        {settings.deadliftPlateRadiusCm > 22.5 && (
-                          <rect
-                            x={barSvg.x - 16 * scale}
-                            y={floorY - (settings.deadliftPlateRadiusCm - 22.5) * scale}
-                            width={32 * scale}
-                            height={(settings.deadliftPlateRadiusCm - 22.5) * scale}
-                            rx={2}
-                            fill="#94A3B8"
-                            fillOpacity={0.45}
-                            stroke="#64748B"
+                {/* LIVE 2D CENTER OF MASS & PLUMB LINE */}
+                {showCoM && (
+                  <g className="pointer-events-none">
+                    {(() => {
+                      const driftCm = Math.abs(frame.com.x);
+                      const comColor =
+                        exerciseId === 'bench'
+                          ? '#10B981'
+                          : driftCm <= 5.5
+                          ? '#10B981'
+                          : driftCm <= 9.5
+                          ? '#F59E0B'
+                          : '#EF4444';
+                      const topY = exerciseId === 'pullup' ? floorY - 260 * scale : comSvg.y;
+                      return (
+                        <>
+                          {exerciseId !== 'bench' && (
+                            <>
+                              <line
+                                x1={comSvg.x}
+                                y1={topY}
+                                x2={comSvg.x}
+                                y2={floorY}
+                                stroke={comColor}
+                                strokeWidth={1.6}
+                                strokeDasharray="4 3"
+                              />
+                              <circle
+                                cx={comSvg.x}
+                                cy={floorY}
+                                r={4.5}
+                                fill={comColor}
+                                stroke="#FFFFFF"
+                                strokeWidth={1.4}
+                              />
+                            </>
+                          )}
+                          <circle
+                            cx={comSvg.x}
+                            cy={comSvg.y}
+                            r={11}
+                            fill={comColor}
+                            fillOpacity={0.22}
+                            stroke={comColor}
+                            strokeWidth={1.4}
+                          />
+                          <circle
+                            cx={comSvg.x}
+                            cy={comSvg.y}
+                            r={5}
+                            fill={comColor}
+                            stroke="#FFFFFF"
                             strokeWidth={1.5}
                           />
-                        )}
-                        <circle cx={barSvg.x} cy={barSvg.y} r={7} fill="#2563EB" stroke="#FFFFFF" strokeWidth={2} />
-                      </>
-                    ) : (
-                      <>
+                        </>
+                      );
+                    })()}
+                  </g>
+                )}
+
+                {/* NON-DRAGGABLE / ANCHOR JOINT PINS + INTERACTIVE DRAG-AND-DROP HANDLES */}
+                {(() => {
+                  const sagHandles: {
+                    id: DraggableJointId;
+                    svgPt: Point2D | undefined;
+                    cmPt: Point2D | undefined;
+                  }[] = [
+                    {
+                      id: 'ankle',
+                      svgPt: ankle,
+                      cmPt: frame.joints.ankle,
+                    },
+                    { id: 'knee', svgPt: knee, cmPt: frame.joints.knee },
+                    { id: 'hip', svgPt: hip, cmPt: frame.joints.hip },
+                    { id: 'shoulder', svgPt: shoulder, cmPt: frame.joints.shoulder },
+                    { id: 'elbow', svgPt: elbow, cmPt: frame.joints.elbow },
+                    { id: 'head', svgPt: head, cmPt: frame.joints.head },
+                  ];
+
+                  return sagHandles.map(({ id, svgPt, cmPt }) => {
+                    if (!svgPt || !cmPt) return null;
+                    const draggable =
+                      id !== 'ankle' || exerciseId === 'pullup';
+                    if (!draggable) {
+                      return (
+                        <circle
+                          key={id}
+                          cx={svgPt.x}
+                          cy={svgPt.y}
+                          r={5.5}
+                          fill="#FFFFFF"
+                          stroke="#0F172A"
+                          strokeWidth={2.2}
+                        />
+                      );
+                    }
+                    const isActive =
+                      hoveredSagJoint === id || activeSagDrag?.jointId === id;
+                    return (
+                      <g
+                        key={id}
+                        className={
+                          activeSagDrag?.jointId === id
+                            ? 'cursor-grabbing'
+                            : 'cursor-grab'
+                        }
+                        style={{ touchAction: 'none' }}
+                        onPointerEnter={() => setHoveredSagJoint(id)}
+                        onPointerLeave={() => {
+                          if (!activeSagDrag) setHoveredSagJoint(null);
+                        }}
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          const svgEl = sagSvgRef.current;
+                          if (svgEl) svgEl.setPointerCapture(e.pointerId);
+                          const pCm = clientToSagCm(e.clientX, e.clientY);
+                          const offsetCm = pCm
+                            ? { x: cmPt.x - pCm.x, y: cmPt.y - pCm.y }
+                            : { x: 0, y: 0 };
+                          setActiveSagDrag({ jointId: id, offsetCm });
+                          setHoveredSagJoint(id);
+                        }}
+                      >
+                        <title>{`Trascina ${JOINT_DISPLAY_NAMES[id]}`}</title>
+                        <circle cx={svgPt.x} cy={svgPt.y} r={16} fill="transparent" />
+                        <circle
+                          cx={svgPt.x}
+                          cy={svgPt.y}
+                          r={isActive ? 11.5 : 8.5}
+                          fill="#2563EB"
+                          fillOpacity={isActive ? 0.24 : 0.08}
+                          stroke="#2563EB"
+                          strokeOpacity={isActive ? 0.9 : 0.35}
+                          strokeWidth={isActive ? 1.8 : 1.1}
+                        />
+                        <circle
+                          cx={svgPt.x}
+                          cy={svgPt.y}
+                          r={5.8}
+                          fill={isActive ? '#2563EB' : '#FFFFFF'}
+                          stroke={isActive ? '#FFFFFF' : '#0F172A'}
+                          strokeWidth={2.2}
+                        />
+                      </g>
+                    );
+                  });
+                })()}
+
+                {exerciseId !== 'pullup' && (() => {
+                  const isBarActive =
+                    hoveredSagJoint === 'bar' || activeSagDrag?.jointId === 'bar';
+                  return (
+                    <g
+                      className={
+                        activeSagDrag?.jointId === 'bar' ? 'cursor-grabbing' : 'cursor-grab'
+                      }
+                      style={{ touchAction: 'none' }}
+                      onPointerEnter={() => setHoveredSagJoint('bar')}
+                      onPointerLeave={() => {
+                        if (!activeSagDrag) setHoveredSagJoint(null);
+                      }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        const svgEl = sagSvgRef.current;
+                        if (svgEl) svgEl.setPointerCapture(e.pointerId);
+                        const pCm = clientToSagCm(e.clientX, e.clientY);
+                        const offsetCm = pCm
+                          ? { x: frame.barPosition.x - pCm.x, y: frame.barPosition.y - pCm.y }
+                          : { x: 0, y: 0 };
+                        setActiveSagDrag({ jointId: 'bar', offsetCm });
+                        setHoveredSagJoint('bar');
+                      }}
+                    >
+                      <title>Trascina il Bilanciere / Mani</title>
+                      {exerciseId === 'deadlift' ? (
+                        <>
+                          <circle
+                            cx={barSvg.x}
+                            cy={barSvg.y}
+                            r={Math.min(22.5, settings.deadliftPlateRadiusCm) * scale}
+                            fill="#1E293B"
+                            fillOpacity={0.14}
+                            stroke="#1E293B"
+                            strokeWidth={3}
+                          />
+                          {settings.deadliftPlateRadiusCm > 22.5 && (
+                            <rect
+                              x={barSvg.x - 16 * scale}
+                              y={floorY - (settings.deadliftPlateRadiusCm - 22.5) * scale}
+                              width={32 * scale}
+                              height={(settings.deadliftPlateRadiusCm - 22.5) * scale}
+                              rx={2}
+                              fill="#94A3B8"
+                              fillOpacity={0.45}
+                              stroke="#64748B"
+                              strokeWidth={1.5}
+                            />
+                          )}
+                        </>
+                      ) : (
                         <circle
                           cx={barSvg.x}
                           cy={barSvg.y}
@@ -1509,11 +1977,30 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
                           strokeWidth={2.5}
                           strokeDasharray="4 3"
                         />
-                        <circle cx={barSvg.x} cy={barSvg.y} r={6.5} fill="#2563EB" stroke="#FFFFFF" strokeWidth={2} />
-                      </>
-                    )}
-                  </g>
-                )}
+                      )}
+                      <circle cx={barSvg.x} cy={barSvg.y} r={18} fill="transparent" />
+                      {isBarActive && (
+                        <circle
+                          cx={barSvg.x}
+                          cy={barSvg.y}
+                          r={13}
+                          fill="#2563EB"
+                          fillOpacity={0.22}
+                          stroke="#2563EB"
+                          strokeWidth={1.8}
+                        />
+                      )}
+                      <circle
+                        cx={barSvg.x}
+                        cy={barSvg.y}
+                        r={isBarActive ? 7.8 : 6.8}
+                        fill="#2563EB"
+                        stroke="#FFFFFF"
+                        strokeWidth={2.2}
+                      />
+                    </g>
+                  );
+                })()}
 
                 {showLengths && (
                   <>
@@ -1542,11 +2029,33 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
                 </div>
               </div>
 
+              {(activeFrontDrag || hoveredFrontHandle) && (
+                <div className="absolute top-3 right-3 z-10 pointer-events-none inline-flex items-center gap-1.5 bg-slate-900/90 text-white text-[11px] font-medium px-2.5 py-1 rounded-md shadow-xs">
+                  <Move className="w-3 h-3 text-emerald-300" aria-hidden="true" />
+                  <span>
+                    {activeFrontDrag === 'grip' || hoveredFrontHandle === 'grip'
+                      ? 'Trascina: Larghezza Presa'
+                      : 'Trascina: Apertura Piedi'}
+                  </span>
+                </div>
+              )}
+
               <svg
+                ref={frontSvgRef}
                 viewBox={`0 0 ${fW} ${fH}`}
                 className="w-full h-auto max-h-[470px] block select-none"
                 role="img"
                 aria-label={`Vista frontale sincronizzata ${analysis.name}`}
+                style={{ touchAction: activeFrontDrag ? 'none' : 'auto' }}
+                onPointerMove={(e) => {
+                  if (!activeFrontDrag) return;
+                  const ptCm = clientToFrontCm(e.clientX, e.clientY);
+                  if (!ptCm) return;
+                  const spanCm = Math.abs(ptCm.x) * 2;
+                  onFrontalWidthDrag(activeFrontDrag, spanCm);
+                }}
+                onPointerUp={() => setActiveFrontDrag(null)}
+                onPointerCancel={() => setActiveFrontDrag(null)}
               >
                 <defs>
                   <pattern

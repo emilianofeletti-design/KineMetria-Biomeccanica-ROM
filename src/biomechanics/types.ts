@@ -63,6 +63,10 @@ export interface ExerciseSettings {
   pullupGrip: PullupGrip;
   pullupGripWidthCm: number; // continuous grip width on pull-up bar (34 - 88 cm)
   footAngleDeg: number; // foot rotation: -15° (intrarotazione) to +45° (extrarotazione)
+  hipMobilityDeg: number; // max hip flexion ROM before posterior pelvic compensation (85 - 135 deg)
+  shoulderMobilityDeg: number; // max overhead shoulder elevation ROM (145 - 185 deg)
+  ankleAsymmetryDeg: number; // L/R ankle mobility delta: -12° (SX rigida) .. +12° (DX rigida)
+  unilateralBiasPct: number; // L/R drive bias: -25% (SX) .. +25% (DX)
   technicalFault: TechnicalFaultId;
   barbellLoadKg: number; // external barbell load in kg (20 - 300)
   pullupAddedKg: number; // added dip-belt weight in kg (0 - 60)
@@ -91,13 +95,30 @@ export interface JointTorque {
   color: string;
 }
 
+export interface BilateralCompensation {
+  pelvisShiftZCm: number; // +Z toward right, -Z toward left
+  torsoCounterShiftZCm: number;
+  leftHeelLiftCm: number;
+  rightHeelLiftCm: number;
+  leftKneeExtraValgusCm: number;
+  rightKneeExtraValgusCm: number;
+  barRollDeg: number; // + = right end higher
+  leftArmDropCm: number;
+  rightArmDropCm: number;
+  leftElbowFlareExtraCm: number;
+  rightElbowFlareExtraCm: number;
+  compensationSummary?: string;
+}
+
 export interface KinematicFrame {
   progress: number; // 0 to 1 (0 = start, 0.5 = peak/bottom, 1 = end)
+  isCustomPose?: boolean;
   phaseLabel: string;
   barPosition: Point2D;
   com: Point2D; // System Center of Mass (Body + Load) in sagittal cm
   lumbarCurveOffsetCm?: number; // +cm posterior rounding (kyphosis/butt-wink), -cm anterior hyperextension
   jointStress?: JointStressAlert | null;
+  compensation?: BilateralCompensation | null;
   joints: {
     ankle?: Point2D;
     knee?: Point2D;
@@ -121,11 +142,15 @@ export interface KinematicFrame {
     shoulderAngleDeg?: number;
     hipMomentArmCm?: number;
     kneeMomentArmCm?: number;
+    shoulderMomentArmCm?: number;
+    elbowMomentArmCm?: number;
   };
 }
 
 export interface FrontalFrame {
   barY: number;
+  barRollDeg?: number;
+  heelLiftCm?: [number, number];
   barHalfWidthCm: number;
   handHalfSpanCm: number;
   stanceHalfWidthCm: number;

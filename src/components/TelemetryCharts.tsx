@@ -58,8 +58,8 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
     [exerciseId, anthro, settings]
   );
 
-  // Sample 50 frames across the repetition cycle [0, 1]
-  const { angleSeries, torqueSeries, maxTorqueScale, inspectFrame } = useMemo(() => {
+  // Sample 50 frames across the repetition cycle [0, 1] only when exercise/anthro/settings change
+  const { angleSeries, torqueSeries, maxTorqueScale } = useMemo(() => {
     const samples = 50;
     const frames = Array.from({ length: samples + 1 }, (_, i) =>
       solveExerciseFrame(exerciseId, anthro, settings, i / samples)
@@ -103,15 +103,17 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
     }));
 
     const roundedMax = Math.max(100, Math.ceil((peakVal * 1.12) / 50) * 50);
-    const activeT = hoverProgress ?? progress;
-    const inspected = solveExerciseFrame(exerciseId, anthro, settings, activeT);
 
     return {
       angleSeries: aSeries,
       torqueSeries: tSeries,
       maxTorqueScale: roundedMax,
-      inspectFrame: inspected,
     };
+  }, [exerciseId, anthro, settings]);
+
+  const inspectFrame = useMemo(() => {
+    const activeT = hoverProgress ?? progress;
+    return solveExerciseFrame(exerciseId, anthro, settings, activeT);
   }, [exerciseId, anthro, settings, progress, hoverProgress]);
 
   // All-exercise comparative ROM & Mechanical Work summary

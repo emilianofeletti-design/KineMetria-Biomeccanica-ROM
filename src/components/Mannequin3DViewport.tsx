@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Compass, AlertTriangle, Crosshair } from 'lucide-react';
+import { Compass, AlertTriangle, Crosshair, Move } from 'lucide-react';
 import {
   AnatomyAtlasRig,
   AnatomyDisplayMode,
@@ -10,10 +10,11 @@ import {
   loadAnatomyAtlasCache,
   updateAnatomyAtlasRig,
 } from '../biomechanics/anatomyAtlas3d';
+import { DraggableJointId, InteractivePoseState } from '../biomechanics/interactiveIk';
 import { getBenchChestAnchor } from '../biomechanics/kinematics';
 import { MuscleInfo } from '../biomechanics/muscles';
 import { sampleTrajectory3D, solvePose3D } from '../biomechanics/pose3d';
-import { Anthropometrics, ExerciseId, ExerciseSettings } from '../biomechanics/types';
+import { Anthropometrics, ExerciseId, ExerciseSettings, Point2D } from '../biomechanics/types';
 
 export type CameraPresetId = 'hero' | 'side' | 'front' | 'back' | 'top';
 
@@ -37,6 +38,8 @@ interface Mannequin3DViewportProps {
     torsoText: string | null;
     hipArmText: string | null;
   } | null;
+  customPose: InteractivePoseState | null;
+  onJointDrag: (jointId: DraggableJointId, targetSagCm: Point2D, targetZCm?: number) => void;
 }
 
 function createMetricFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -168,11 +171,15 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   highlightedMuscleId,
   onHighlightMuscle,
   ghostDeltaSummary,
+  customPose,
+  onJointDrag,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [activePreset, setActivePreset] = useState<CameraPresetId>('hero');
   const [atlasStatus, setAtlasStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [webglLost, setWebglLost] = useState(false);
+  const [hoveredJoint, setHoveredJoint] = useState<DraggableJointId | null>(null);
+  const [draggingJoint, setDraggingJoint] = useState<DraggableJointId | null>(null);
 
   // Store live React props in ref so WebGL scene never tears down on state changes
   const stateRef = useRef({
@@ -188,6 +195,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     displayMode,
     highlightedMuscleId,
     onHighlightMuscle,
+    customPose,
+    onJointDrag,
   });
   stateRef.current = {
     exerciseId,
@@ -202,6 +211,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     displayMode,
     highlightedMuscleId,
     onHighlightMuscle,
+    customPose,
+    onJointDrag,
   };
 
   // Camera transition target ref (null = free user orbit)
@@ -209,6 +220,26 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     pos: THREE.Vector3;
     target: THREE.Vector3;
   } | null>(null);
+
+  // Synchronous immediate-draw hook so slider drags, joint drags, and hover updates flush with 0-frame lag
+  const renderNowRef = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => {
+    renderNowRef.current?.();
+  }, [
+    exerciseId,
+    anthro,
+    settings,
+    ghostSettings,
+    progress,
+    muscles,
+    displayMode,
+    showMuscles,
+    showPath,
+    showCoM,
+    highlightedMuscleId,
+    customPose,
+  ]);
 
   const triggerPreset = (preset: CameraPresetId) => {
     setActivePreset(preset);
@@ -255,6 +286,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     scene.fog = new THREE.Fog('#F1F5F9', 7.2, 16.5);
 
     const camera = new THREE.PerspectiveCamera(36, width / height, 0.1, 40);
+    camera.layers.enable(2); // Enable interactive IK joint handle layer
     const initCam = getCameraPresetVectors('hero', stateRef.current.exerciseId);
     camera.position.set(...initCam.pos);
 
@@ -266,7 +298,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 0.98;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
@@ -285,15 +317,15 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
     const envRT = pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
     scene.environment = envRT.texture;
-    scene.environmentIntensity = 0.62;
+    scene.environmentIntensity = 0.44;
     pmremGenerator.dispose();
 
-    // Anatomical Medical Museum 3-Point Studio Lighting (carves deep relief into real MRI muscles & bones)
-    const hemiLight = new THREE.HemisphereLight('#F8FAFC', '#CBD5E1', 0.88);
+    // Anatomical Medical Museum 3-Point Studio Lighting (carves deep relief without washing out muscle chroma)
+    const hemiLight = new THREE.HemisphereLight('#F8FAFC', '#CBD5E1', 0.72);
     hemiLight.position.set(0, 8, 0);
     scene.add(hemiLight);
 
-    const keyLight = new THREE.DirectionalLight('#FFF6ED', 2.15);
+    const keyLight = new THREE.DirectionalLight('#FFF6ED', 1.85);
     keyLight.position.set(3.2, 5.4, 3.2);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.width = 1024;
@@ -308,14 +340,14 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     keyLight.shadow.normalBias = 0.02;
     scene.add(keyLight);
 
-    // Cool sculptural rim light defining back, lats, glutes & hamstrings
-    const rimLight = new THREE.DirectionalLight('#DCEEFF', 0.95);
-    rimLight.position.set(-3.2, 3.6, -2.8);
+    // Cool sculptural rim light defining back, erectors, lats, glutes & hamstrings
+    const rimLight = new THREE.DirectionalLight('#E2F0FF', 1.05);
+    rimLight.position.set(-3.2, 4.1, -2.6);
     scene.add(rimLight);
 
-    // Warm subtle lateral fill to illuminate oblique & lateral deltoid contours
-    const fillLight = new THREE.DirectionalLight('#FEF3C7', 0.52);
-    fillLight.position.set(1.4, 2.0, -3.6);
+    // Subtle lateral/dorsal fill to illuminate lumbar spine, obliques & lateral deltoid contours
+    const fillLight = new THREE.DirectionalLight('#FEF3C7', 0.42);
+    fillLight.position.set(-1.6, 2.6, 3.2);
     scene.add(fillLight);
 
     // OrbitControls for 360-degree user inspection
@@ -609,44 +641,239 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
           renderer.compile(scene, camera);
         }
         setAtlasStatus('ready');
+        renderNowRef.current?.();
       })
       .catch(() => {
         if (!disposed) setAtlasStatus('error');
       });
 
-    // Click-to-inspect raycasting on dedicated layer 1 (runs only on click to preserve locked 60fps)
+    // 3D Interactive Joint Drag Handles (Dedicated Layer 2 so handles stay decoupled from muscle raycasting)
+    const dragHandlesGroup = new THREE.Group();
+    scene.add(dragHandlesGroup);
+
+    const handleCoreGeo = new THREE.SphereGeometry(0.017, 14, 12);
+    const handleRingGeo = new THREE.SphereGeometry(0.036, 14, 12);
+    const handleHitGeo = new THREE.SphereGeometry(0.058, 12, 10);
+
+    const handleHitMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0.0,
+      depthWrite: false,
+    });
+
+    interface HandleNode {
+      jointId: DraggableJointId;
+      hitMesh: THREE.Mesh;
+      coreMesh: THREE.Mesh;
+      ringMesh: THREE.Mesh;
+      coreMat: THREE.MeshBasicMaterial;
+      ringMat: THREE.MeshBasicMaterial;
+      getPos: (pose: ReturnType<typeof solvePose3D>) => THREE.Vector3 | null;
+      isVisibleForExercise: (ex: ExerciseId) => boolean;
+    }
+
+    const _vTmp = new THREE.Vector3();
+    const createHandleNode = (
+      jointId: DraggableJointId,
+      getPos: HandleNode['getPos'],
+      isVisibleForExercise: HandleNode['isVisibleForExercise'] = () => true
+    ): HandleNode => {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: '#FFFFFF',
+        transparent: true,
+        opacity: 0.88,
+        depthTest: false,
+      });
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: '#2563EB',
+        transparent: true,
+        opacity: 0.28,
+        depthTest: false,
+      });
+      const hitMesh = new THREE.Mesh(handleHitGeo, handleHitMat);
+      hitMesh.layers.set(2);
+      hitMesh.userData.jointId = jointId;
+
+      const ringMesh = new THREE.Mesh(handleRingGeo, ringMat);
+      ringMesh.layers.set(2);
+      ringMesh.renderOrder = 6;
+
+      const coreMesh = new THREE.Mesh(handleCoreGeo, coreMat);
+      coreMesh.layers.set(2);
+      coreMesh.renderOrder = 7;
+
+      hitMesh.add(ringMesh);
+      hitMesh.add(coreMesh);
+      dragHandlesGroup.add(hitMesh);
+
+      return {
+        jointId,
+        hitMesh,
+        coreMesh,
+        ringMesh,
+        coreMat,
+        ringMat,
+        getPos,
+        isVisibleForExercise,
+      };
+    };
+
+    const handleNodes: HandleNode[] = [
+      createHandleNode('hip', (p) => _vTmp.set(p.pelvisCenter.x, p.pelvisCenter.y, p.pelvisCenter.z)),
+      createHandleNode('knee', (p) => _vTmp.set(p.knees.right.x, p.knees.right.y, p.knees.right.z)),
+      createHandleNode('knee', (p) => _vTmp.set(p.knees.left.x, p.knees.left.y, p.knees.left.z)),
+      createHandleNode('shoulder', (p) => _vTmp.set(p.shoulders.right.x, p.shoulders.right.y, p.shoulders.right.z)),
+      createHandleNode('shoulder', (p) => _vTmp.set(p.shoulders.left.x, p.shoulders.left.y, p.shoulders.left.z)),
+      createHandleNode('elbow', (p) => _vTmp.set(p.elbows.right.x, p.elbows.right.y, p.elbows.right.z)),
+      createHandleNode('elbow', (p) => _vTmp.set(p.elbows.left.x, p.elbows.left.y, p.elbows.left.z)),
+      createHandleNode('head', (p) => _vTmp.set(p.head.x, p.head.y, p.head.z)),
+      createHandleNode(
+        'bar',
+        (p) => _vTmp.set(p.barCenter.x, p.barCenter.y, p.barCenter.z),
+        (ex) => ex !== 'pullup'
+      ),
+      createHandleNode(
+        'ankle',
+        (p) => _vTmp.set(p.ankles.right.x, p.ankles.right.y, p.ankles.right.z),
+        (ex) => ex === 'pullup'
+      ),
+      createHandleNode(
+        'ankle',
+        (p) => _vTmp.set(p.ankles.left.x, p.ankles.left.y, p.ankles.left.z),
+        (ex) => ex === 'pullup'
+      ),
+    ];
+
+    const handleHitMeshes = handleNodes.map((n) => n.hitMesh);
+
+    // Raycasters: layer 1 for muscle inspection, layer 2 for IK joint dragging
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
+    const handleRaycaster = new THREE.Raycaster();
+    handleRaycaster.layers.set(2);
     const pointer = new THREE.Vector2();
     let pointerDownX = 0;
     let pointerDownY = 0;
+    let pointerDownHitHandle = false;
+    let hoveredJointLocal: DraggableJointId | null = null;
+    const _camForward = new THREE.Vector3();
+    const _planeHit = new THREE.Vector3();
+    let activeDrag: {
+      jointId: DraggableJointId;
+      dragPlane: THREE.Plane;
+      grabOffset: THREE.Vector3;
+    } | null = null;
+
+    const updatePointerNdc = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    };
 
     const handlePointerDown = (e: PointerEvent) => {
       pointerDownX = e.clientX;
       pointerDownY = e.clientY;
+      pointerDownHitHandle = false;
+      updatePointerNdc(e);
+      handleRaycaster.setFromCamera(pointer, camera);
+      const hits = handleRaycaster.intersectObjects(handleHitMeshes, false);
+      const hit = hits.find((h) => h.object.visible && typeof h.object.userData.jointId === 'string');
+      if (hit) {
+        const jointId = hit.object.userData.jointId as DraggableJointId;
+        pointerDownHitHandle = true;
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        controls.enabled = false;
+        renderer.domElement.setPointerCapture(e.pointerId);
+
+        camera.getWorldDirection(_camForward);
+        const dragPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+          _camForward.clone().negate(),
+          hit.object.position
+        );
+        const grabOffset = new THREE.Vector3();
+        if (handleRaycaster.ray.intersectPlane(dragPlane, _planeHit)) {
+          grabOffset.subVectors(hit.object.position, _planeHit);
+        }
+
+        activeDrag = { jointId, dragPlane, grabOffset };
+        hoveredJointLocal = jointId;
+        setHoveredJoint(jointId);
+        setDraggingJoint(jointId);
+        renderer.domElement.style.cursor = 'grabbing';
+      }
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      updatePointerNdc(e);
+      handleRaycaster.setFromCamera(pointer, camera);
+
+      if (activeDrag) {
+        if (handleRaycaster.ray.intersectPlane(activeDrag.dragPlane, _planeHit)) {
+          _planeHit.add(activeDrag.grabOffset);
+          const targetSagCm = {
+            x: _planeHit.x * 100,
+            y: _planeHit.y * 100,
+          };
+          const targetZCm =
+            activeDrag.jointId === 'elbow' ? Math.abs(_planeHit.z * 100) : undefined;
+          stateRef.current.onJointDrag(activeDrag.jointId, targetSagCm, targetZCm);
+        }
+        return;
+      }
+
+      const hits = handleRaycaster.intersectObjects(handleHitMeshes, false);
+      const hit = hits.find((h) => h.object.visible && typeof h.object.userData.jointId === 'string');
+      const nextHover = hit ? (hit.object.userData.jointId as DraggableJointId) : null;
+      if (nextHover !== hoveredJointLocal) {
+        hoveredJointLocal = nextHover;
+        setHoveredJoint(nextHover);
+      }
+      renderer.domElement.style.cursor = nextHover ? 'pointer' : 'grab';
+    };
+
+    const stopJointDrag = (e: PointerEvent) => {
+      if (!activeDrag) return;
+      if (renderer.domElement.hasPointerCapture(e.pointerId)) {
+        renderer.domElement.releasePointerCapture(e.pointerId);
+      }
+      activeDrag = null;
+      controls.enabled = true;
+      setDraggingJoint(null);
+      renderer.domElement.style.cursor = hoveredJointLocal ? 'pointer' : 'grab';
     };
 
     const handlePointerClick = (e: PointerEvent) => {
       if (!primaryRig || stateRef.current.displayMode === 'skeleton') return;
-      // Ignore orbit drags
-      if (Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) > 6) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      // Ignore joint handle interactions, orbit drags, or joint drags
+      if (pointerDownHitHandle || Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) > 6) {
+        pointerDownHitHandle = false;
+        return;
+      }
+      updatePointerNdc(e);
       raycaster.setFromCamera(pointer, camera);
       const hits = raycaster.intersectObjects(primaryRig.interactiveMeshes, false);
+      const activeIds = new Set(stateRef.current.muscles.map((m) => m.id));
       for (const hit of hits) {
         if (hit.object.visible && typeof hit.object.userData.muscleId === 'string') {
           const hitId = hit.object.userData.muscleId;
+          // Ignore non-participating muscles so clicking passive regions never grays out the whole figure
+          if (!activeIds.has(hitId)) continue;
           const cur = stateRef.current.highlightedMuscleId;
           stateRef.current.onHighlightMuscle(cur === hitId ? null : hitId);
           return;
         }
       }
+      if (stateRef.current.highlightedMuscleId) {
+        stateRef.current.onHighlightMuscle(null);
+      }
     };
 
     renderer.domElement.style.cursor = 'grab';
-    renderer.domElement.addEventListener('pointerdown', handlePointerDown);
+    renderer.domElement.addEventListener('pointerdown', handlePointerDown, { capture: true });
+    renderer.domElement.addEventListener('pointermove', handlePointerMove);
+    renderer.domElement.addEventListener('pointerup', stopJointDrag);
+    renderer.domElement.addEventListener('pointercancel', stopJointDrag);
     renderer.domElement.addEventListener('click', handlePointerClick);
 
     const resizeObserver = new ResizeObserver((entries) => {
@@ -663,8 +890,12 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     let lastTrajKey = '';
     let frameId = 0;
     let lastTickTime = performance.now();
+    let syncPending = false;
+    let idleTimerId = 0;
+    let dirtyQueued = false;
 
     const afterDraw = (cb: () => void) => {
+      syncPending = true;
       const gl = renderer.getContext() as WebGL2RenderingContext;
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       gl.flush();
@@ -675,7 +906,13 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
           frameId = window.setTimeout(poll, 4);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 32);
+          syncPending = false;
+          if (dirtyQueued) {
+            dirtyQueued = false;
+            cb();
+          } else {
+            idleTimerId = window.setTimeout(cb, 32);
+          }
         }
       };
       frameId = window.setTimeout(poll, 4);
@@ -701,7 +938,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     const _curSph = new THREE.Spherical();
     const _goalSph = new THREE.Spherical();
 
-    const tick = () => {
+    const drawFrame = () => {
       if (disposed) return;
       const now = performance.now();
       const dt = Math.min(0.1, (now - lastTickTime) / 1000);
@@ -752,8 +989,32 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
 
       controls.update();
 
-      const pose = solvePose3D(s.exerciseId, s.anthro, s.settings, s.progress);
+      const customArg = s.customPose
+        ? {
+            overrideFrame: s.customPose.frame,
+            customElbowZCm: s.customPose.customElbowZCm ?? s.customPose.resolvedElbowZCm,
+          }
+        : undefined;
+      const pose = solvePose3D(s.exerciseId, s.anthro, s.settings, s.progress, customArg);
       contactShadow.position.x = s.exerciseId === 'bench' ? -0.32 : pose.pelvisCenter.x * 0.5;
+
+      // Position & highlight 3D interactive joint handles
+      const activeJId = activeDrag?.jointId ?? hoveredJointLocal;
+      for (const node of handleNodes) {
+        const vis = node.isVisibleForExercise(s.exerciseId);
+        node.hitMesh.visible = vis;
+        if (!vis) continue;
+        const pos = node.getPos(pose);
+        if (pos) {
+          node.hitMesh.position.copy(pos);
+        }
+        const isHigh = activeJId === node.jointId;
+        node.coreMat.color.set(isHigh ? '#2563EB' : '#FFFFFF');
+        node.ringMat.opacity = isHigh ? 0.55 : 0.24;
+        const sc = isHigh ? 1.38 : 1.0;
+        node.ringMesh.scale.setScalar(sc);
+        node.coreMesh.scale.setScalar(isHigh ? 1.25 : 1.0);
+      }
 
       // Drive GPU-skinned BodyParts3D anatomical rigs
       if (primaryRig) {
@@ -922,7 +1183,11 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       }
 
       renderer.render(scene, camera);
+    };
 
+    const tick = () => {
+      if (disposed) return;
+      drawFrame();
       if (isSoftwareGl) {
         afterDraw(tick);
       } else {
@@ -930,22 +1195,53 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       }
     };
 
+    renderNowRef.current = () => {
+      if (disposed) return;
+      if (isSoftwareGl) {
+        if (syncPending) {
+          dirtyQueued = true;
+          return;
+        }
+        if (idleTimerId) {
+          clearTimeout(idleTimerId);
+          idleTimerId = 0;
+          drawFrame();
+          afterDraw(tick);
+          return;
+        }
+      }
+      drawFrame();
+    };
+
     tick();
 
     return () => {
       disposed = true;
+      renderNowRef.current = null;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      clearTimeout(idleTimerId);
       resizeObserver.disconnect();
       controls.removeEventListener('start', handleControlsStart);
       controls.dispose();
-      renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
+      renderer.domElement.removeEventListener('pointerdown', handlePointerDown, { capture: true });
+      renderer.domElement.removeEventListener('pointermove', handlePointerMove);
+      renderer.domElement.removeEventListener('pointerup', stopJointDrag);
+      renderer.domElement.removeEventListener('pointercancel', stopJointDrag);
       renderer.domElement.removeEventListener('click', handlePointerClick);
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
 
       primaryRig?.dispose();
       ghostRig?.dispose();
+      handleCoreGeo.dispose();
+      handleRingGeo.dispose();
+      handleHitGeo.dispose();
+      handleHitMat.dispose();
+      handleNodes.forEach((n) => {
+        n.coreMat.dispose();
+        n.ringMat.dispose();
+      });
       steelMat.dispose();
       padMat.dispose();
       modifierMat.dispose();
@@ -981,7 +1277,29 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     };
   }, []);
 
-  const livePose = solvePose3D(exerciseId, anthro, settings, progress);
+  const livePose = solvePose3D(
+    exerciseId,
+    anthro,
+    settings,
+    progress,
+    customPose
+      ? {
+          overrideFrame: customPose.frame,
+          customElbowZCm: customPose.customElbowZCm ?? customPose.resolvedElbowZCm,
+        }
+      : undefined
+  );
+
+  const JOINT_LABELS_3D: Record<DraggableJointId, string> = {
+    hip: 'Anca / Bacino',
+    knee: 'Ginocchio',
+    shoulder: 'Spalla / Busto',
+    elbow: 'Gomito',
+    wrist: 'Polso',
+    bar: 'Bilanciere / Mano',
+    head: 'Testa / Collo',
+    ankle: 'Piedi / Gambe',
+  };
 
   return (
     <div className="relative w-full h-[540px] lg:h-[580px] bg-[#F1F5F9] overflow-hidden select-none">
@@ -1168,6 +1486,32 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         <div className="text-[10px] text-slate-400 px-0.5">
           BodyParts3D © DBCLS · Trascina per ruotare 360° · Clicca un muscolo
         </div>
+      </div>
+
+      {/* Top-Right Hover / Active Joint Drag Indicator & Isolated Muscle Reset */}
+      <div className="absolute top-3.5 right-4 z-10 flex flex-col items-end gap-1.5 pointer-events-none">
+        {(draggingJoint || hoveredJoint) && (
+          <div className="inline-flex items-center gap-1.5 bg-slate-900/90 text-white text-[11px] font-medium px-2.5 py-1 rounded-md shadow-xs">
+            <Move className="w-3 h-3 text-blue-300" aria-hidden="true" />
+            <span>
+              {draggingJoint
+                ? `Trascinando: ${JOINT_LABELS_3D[draggingJoint]}`
+                : `Trascina snodo: ${JOINT_LABELS_3D[hoveredJoint!]}`}
+            </span>
+          </div>
+        )}
+        {highlightedMuscleId && (
+          <button
+            type="button"
+            onClick={() => onHighlightMuscle(null)}
+            className="pointer-events-auto inline-flex items-center gap-1.5 bg-white/95 hover:bg-white text-slate-800 border border-slate-300 text-[11px] font-medium px-2.5 py-1 rounded-md shadow-xs transition-colors"
+          >
+            <span>
+              Isolato: {muscles.find((m) => m.id === highlightedMuscleId)?.name ?? highlightedMuscleId}
+            </span>
+            <span className="text-blue-600 font-semibold">Mostra tutti</span>
+          </button>
+        )}
       </div>
 
       {/* Bottom-Right Camera 360° Preset Dock */}

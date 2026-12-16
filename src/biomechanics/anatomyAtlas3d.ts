@@ -89,24 +89,24 @@ const REST_BONES: BoneSegmentDef[] = [
 // - Protagonista (Prime): Coral-Crimson -> Radiant Ruby-Scarlet (highest glow)
 // - Sinergico (Synergist): Burnished Gold-Amber -> Vivid Tangerine-Orange
 // - Stabilizzatore (Stabilizer): Cool Teal -> Luminous Cyan-Azure
-const REST_MUSCLE_COLOR = new THREE.Color('#786D6B');
-const PASSIVE_MUSCLE_COLOR = new THREE.Color('#786D6B');
-const DIMMED_MUSCLE_COLOR = new THREE.Color('#625957');
+const REST_MUSCLE_COLOR = new THREE.Color('#6E6361');
+const PASSIVE_MUSCLE_COLOR = new THREE.Color('#6E6361');
+const DIMMED_MUSCLE_COLOR = new THREE.Color('#5A5250');
 
-const PRIME_LOW_COLOR = new THREE.Color('#C93636');
-const PRIME_PEAK_COLOR = new THREE.Color('#E8041E');
-const PRIME_EMISSIVE_LOW = new THREE.Color('#731010');
-const PRIME_EMISSIVE_PEAK = new THREE.Color('#E00018');
+const PRIME_LOW_COLOR = new THREE.Color('#D62828');
+const PRIME_PEAK_COLOR = new THREE.Color('#FF0824');
+const PRIME_EMISSIVE_LOW = new THREE.Color('#8C1010');
+const PRIME_EMISSIVE_PEAK = new THREE.Color('#F00018');
 
-const SYN_LOW_COLOR = new THREE.Color('#CC8816');
-const SYN_PEAK_COLOR = new THREE.Color('#F2640D');
-const SYN_EMISSIVE_LOW = new THREE.Color('#6B4100');
-const SYN_EMISSIVE_PEAK = new THREE.Color('#D14F00');
+const SYN_LOW_COLOR = new THREE.Color('#E08B12');
+const SYN_PEAK_COLOR = new THREE.Color('#FF6200');
+const SYN_EMISSIVE_LOW = new THREE.Color('#8A4800');
+const SYN_EMISSIVE_PEAK = new THREE.Color('#E85500');
 
-const STAB_LOW_COLOR = new THREE.Color('#197A8C');
-const STAB_PEAK_COLOR = new THREE.Color('#0998D6');
-const STAB_EMISSIVE_LOW = new THREE.Color('#063D4A');
-const STAB_EMISSIVE_PEAK = new THREE.Color('#0577AB');
+const STAB_LOW_COLOR = new THREE.Color('#1289A1');
+const STAB_PEAK_COLOR = new THREE.Color('#00A6EC');
+const STAB_EMISSIVE_LOW = new THREE.Color('#074C5C');
+const STAB_EMISSIVE_PEAK = new THREE.Color('#0584BA');
 
 // Pre-allocated math scratch objects for zero-GC per-frame skinning updates
 const _vA = new THREE.Vector3();
@@ -912,22 +912,28 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
   }
 
   const uActivation = { value: 0.0 };
+  const uWindowMode = { value: 0.0 }; // 0=solid, 1=lats lumbar erector window, 2=trapezius thoracic/rhomboid window
+  const uWindowStrength = { value: 0.0 };
   const mat = new THREE.MeshPhysicalMaterial({
     color: baseColor.clone(),
-    roughness: 0.5,
+    roughness: 0.48,
     metalness: 0.02,
-    clearcoat: 0.16,
-    clearcoatRoughness: 0.48,
-    sheen: 0.24,
-    sheenRoughness: 0.62,
-    sheenColor: new THREE.Color('#EAE8E6'),
+    clearcoat: 0.08,
+    clearcoatRoughness: 0.56,
+    sheen: 0.03,
+    sheenRoughness: 0.72,
+    sheenColor: new THREE.Color('#3A3230'),
     emissive: new THREE.Color('#000000'),
     emissiveIntensity: 0,
   });
   mat.userData.uActivation = uActivation;
+  mat.userData.uWindowMode = uWindowMode;
+  mat.userData.uWindowStrength = uWindowStrength;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uActivation = uActivation;
+    shader.uniforms.uWindowMode = uWindowMode;
+    shader.uniforms.uWindowStrength = uWindowStrength;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -947,11 +953,34 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
         '#include <common>',
         `#include <common>
         uniform float uActivation;
+        uniform float uWindowMode;
+        uniform float uWindowStrength;
         varying vec3 vRestPos;`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
+        // Anatomical deep-muscle window: reveals real 3D erector spinae beneath the medial
+        // thoracolumbar aponeurosis of latissimus-dorsi (mode 1) or rhomboids/erector beneath trapezius (mode 2)
+        float windowEdge = 0.0;
+        if (uWindowStrength > 0.5 && vRestPos.x < -0.018) {
+          if (uWindowMode > 0.5 && uWindowMode < 1.5 && vRestPos.y > 0.82 && vRestPos.y < 1.21) {
+            float topFade = 1.0 - smoothstep(1.07, 1.21, vRestPos.y);
+            float botFade = smoothstep(0.82, 0.90, vRestPos.y);
+            float halfW = 0.076 * topFade * botFade;
+            float distToEdge = abs(vRestPos.z) - halfW;
+            if (distToEdge < 0.0) discard;
+            windowEdge = 1.0 - smoothstep(0.0, 0.008, distToEdge);
+          } else if (uWindowMode > 1.5 && vRestPos.y > 1.05 && vRestPos.y < 1.35) {
+            float targetW = uWindowMode > 2.5 ? 0.082 : 0.056;
+            float topFade = 1.0 - smoothstep(1.24, 1.35, vRestPos.y);
+            float botFade = smoothstep(1.05, 1.13, vRestPos.y);
+            float halfW = targetW * topFade * botFade;
+            float distToEdge = abs(vRestPos.z) - halfW;
+            if (distToEdge < 0.0) discard;
+            windowEdge = 1.0 - smoothstep(0.0, 0.007, distToEdge);
+          }
+        }
         // Fine anatomical myofibril striations (2-4mm fascicle grain) locked to 3D rest-pose coords
         float flow = sin(vRestPos.y * 24.0 + vRestPos.x * 16.0) * 0.28 + cos(vRestPos.y * 13.0 - vRestPos.z * 18.0) * 0.22;
         float microA = sin((vRestPos.x * 340.0 + vRestPos.z * 340.0) + flow * 5.0);
@@ -962,20 +991,22 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
         float fiberShade = 0.92 + (0.065 * microA + 0.035 * microB + 0.045 * bundle) * fiberContrast;
         float groove = smoothstep(0.68, 0.98, abs(bundle));
         diffuseColor.rgb *= fiberShade * (1.0 - groove * 0.09);
-        // Ultra-subtle silvery epimysium sheen along fine tendon transitions (neutral across red/amber/cyan)
+        // Subtle silvery aponeurosis rim along dissection edge
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.82, 0.80), windowEdge * 0.45);
+        // Ultra-subtle silvery epimysium sheen along fine tendon transitions (kept subtle to preserve chroma)
         float epimysium = smoothstep(0.92, 0.995, microA * bundle);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.86, 0.88), epimysium * (0.08 - uActivation * 0.03));`
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.84, 0.86), epimysium * (0.045 - uActivation * 0.03));`
       )
       .replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
         // Modulate direct tissue self-illumination along actual myofibril bundles so fibers glow organically from within
-        float emFiber = 0.82 + 0.22 * (0.5 + 0.5 * sin((vRestPos.x * 340.0 + vRestPos.z * 340.0) + vRestPos.y * 22.0))
-                             + 0.14 * (0.5 + 0.5 * sin((vRestPos.x * 165.0 + vRestPos.z * 165.0) - vRestPos.y * 14.0));
+        float emFiber = 0.86 + 0.18 * (0.5 + 0.5 * sin((vRestPos.x * 340.0 + vRestPos.z * 340.0) + vRestPos.y * 22.0))
+                             + 0.12 * (0.5 + 0.5 * sin((vRestPos.x * 165.0 + vRestPos.z * 165.0) - vRestPos.y * 14.0));
         totalEmissiveRadiance *= mix(1.0, emFiber, clamp(uActivation * 1.25, 0.0, 1.0));`
       );
   };
-  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v4';
+  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v6';
 
   return mat;
 }
@@ -1341,14 +1372,24 @@ export function updateAnatomyAtlasRig(
   );
   const heightScale = THREE.MathUtils.clamp(anthro.heightCm / 168, 0.88, 1.2);
 
-  // Torso axis, anterior facing normal & continuous torsoRight vector
+  // Torso axis, anterior facing normal & continuous torsoRight vector (supports 3D lateral shift/tilt)
   _torsoUp
-    .set(pose.neckBase.x - pose.pelvisCenter.x, pose.neckBase.y - pose.pelvisCenter.y, 0)
+    .set(
+      pose.neckBase.x - pose.pelvisCenter.x,
+      pose.neckBase.y - pose.pelvisCenter.y,
+      pose.neckBase.z - pose.pelvisCenter.z
+    )
     .normalize();
   if (isBench) {
-    _torsoAnt.set(-_torsoUp.y, _torsoUp.x, 0).normalize();
+    _torsoAnt.set(-_torsoUp.y, _torsoUp.x, 0);
   } else {
-    _torsoAnt.set(_torsoUp.y, -_torsoUp.x, 0).normalize();
+    _torsoAnt.set(_torsoUp.y, -_torsoUp.x, 0);
+  }
+  _torsoAnt.addScaledVector(_torsoUp, -_torsoAnt.dot(_torsoUp));
+  if (_torsoAnt.lengthSq() < 1e-4) {
+    _torsoAnt.set(isBench ? 0 : 1, isBench ? 1 : 0, 0);
+  } else {
+    _torsoAnt.normalize();
   }
   _torsoRight.crossVectors(_torsoAnt, _torsoUp).normalize();
 
@@ -1382,30 +1423,35 @@ export function updateAnatomyAtlasRig(
   const pelvisBot: Vec3 = {
     x: pose.pelvisCenter.x - _torsoUp.x * 0.06,
     y: pose.pelvisCenter.y - _torsoUp.y * 0.06,
-    z: 0,
+    z: pose.pelvisCenter.z - _torsoUp.z * 0.06,
   };
   const pelvisTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.24);
   const pelvisTop: Vec3 = {
     x: pelvisTopRaw.x - _torsoAnt.x * curveM * 0.55,
     y: pelvisTopRaw.y - _torsoAnt.y * curveM * 0.55,
-    z: 0,
+    z: pelvisTopRaw.z - _torsoAnt.z * curveM * 0.55,
   };
   const spineTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.6);
   const spineTop: Vec3 = {
     x: spineTopRaw.x - _torsoAnt.x * curveM,
     y: spineTopRaw.y - _torsoAnt.y * curveM,
-    z: 0,
+    z: spineTopRaw.z - _torsoAnt.z * curveM,
   };
   const headTop: Vec3 = {
     x: pose.neckBase.x + (pose.head.x - pose.neckBase.x) * 1.15,
     y: pose.neckBase.y + (pose.head.y - pose.neckBase.y) * 1.15,
-    z: 0,
+    z: pose.neckBase.z + (pose.head.z - pose.neckBase.z) * 1.15,
   };
 
   setBone(BONE.PELVIS, pelvisBot, pelvisTop, _torsoAnt, chestScaleX * 0.96, shoulderScaleZ * 0.94);
   setBone(BONE.SPINE_MID, pelvisTop, spineTop, _torsoAnt, chestScaleX * 0.98, shoulderScaleZ * 0.95);
   setBone(BONE.THORAX, spineTop, pose.neckBase, _torsoAnt, chestScaleX, shoulderScaleZ);
-  setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _torsoAnt, heightScale, heightScale, heightScale);
+  if (isBench) {
+    setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _torsoAnt, heightScale, heightScale, heightScale);
+  } else {
+    _vTmp1.set(1, 0, 0).lerp(_torsoAnt, 0.35).normalize();
+    setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _vTmp1, heightScale, heightScale, heightScale);
+  }
 
   // =========================================================================
   // 2) LEGS (THIGH, SHIN, FOOT)
@@ -1491,9 +1537,9 @@ export function updateAnatomyAtlasRig(
     elbow: Vec3,
     wrist: Vec3
   ) => {
-    // Exact bar shaft contact point at this hand's lateral Z coordinate
-    const gripX = exerciseId === 'pullup' ? 0 : pose.barCenter.x;
-    const gripY = exerciseId === 'pullup' ? 2.6 : pose.barCenter.y;
+    // Exact bar shaft contact point at this hand's lateral Z coordinate (tracks asymmetric bar roll)
+    const gripX = exerciseId === 'pullup' ? 0 : wrist.x;
+    const gripY = exerciseId === 'pullup' ? 2.6 : wrist.y;
     const gripPt: Vec3 = { x: gripX, y: gripY, z: wrist.z };
 
     _vTmp1.set(elbow.x - shoulder.x, elbow.y - shoulder.y, elbow.z - shoulder.z).normalize();
@@ -1594,7 +1640,8 @@ export function updateAnatomyAtlasRig(
   const hasBarbell = exerciseId !== 'pullup';
   rig.barGroup.visible = hasBarbell;
   if (hasBarbell) {
-    rig.barGroup.position.set(pose.barCenter.x, pose.barCenter.y, 0);
+    rig.barGroup.position.set(pose.barCenter.x, pose.barCenter.y, pose.barCenter.z);
+    rig.barGroup.rotation.set(-(pose.barRollRad || 0), 0, 0);
     const halfLen = pose.barHalfLengthM;
     rig.barShaft.scale.set(0.015, halfLen * 2, 0.015);
     const plateZ = halfLen - 0.14;
@@ -1621,6 +1668,42 @@ export function updateAnatomyAtlasRig(
     const isXray = displayMode === 'xray';
     const isSkeletonOnly = displayMode === 'skeleton';
 
+    const erectorInfo = muscleLookup.get('erector');
+    const latsInfo = muscleLookup.get('lats');
+    const trapInfo = muscleLookup.get('trapezius');
+    const rhomboidsInfo = muscleLookup.get('rhomboids');
+
+    const erectorActive = Boolean(
+      showMuscles && erectorInfo && erectorInfo.activation >= INACTIVE_ACTIVATION_THRESHOLD
+    );
+    const openLumbarWindow = Boolean(
+      showMuscles &&
+        !isXray &&
+        (highlightedMuscleId === 'erector' ||
+          (erectorActive &&
+            (erectorInfo!.role === 'prime' ||
+              !latsInfo ||
+              latsInfo.activation < INACTIVE_ACTIVATION_THRESHOLD ||
+              erectorInfo!.activation >= latsInfo.activation - 0.12)))
+    );
+    const openThoracicRhomboids = Boolean(
+      showMuscles &&
+        !isXray &&
+        (highlightedMuscleId === 'rhomboids' ||
+          (rhomboidsInfo &&
+            rhomboidsInfo.role === 'prime' &&
+            rhomboidsInfo.activation > (trapInfo?.activation ?? 0) + 0.1))
+    );
+    const openThoracicErector = Boolean(
+      showMuscles &&
+        !isXray &&
+        (highlightedMuscleId === 'erector' ||
+          (erectorActive &&
+            erectorInfo!.role === 'prime' &&
+            erectorInfo!.activation >= 0.72 &&
+            erectorInfo!.activation > (trapInfo?.activation ?? 0) + 0.12))
+    );
+
     for (const [groupId, mesh] of Object.entries(rig.muscleMeshesByGroup)) {
       const mat = rig.muscleMaterialsByGroup[groupId];
       if (!mat) continue;
@@ -1643,6 +1726,21 @@ export function updateAnatomyAtlasRig(
       const isHighlighted = highlightedMuscleId === groupId;
       const isDimmed = Boolean(highlightedMuscleId && !isHighlighted);
 
+      // Update deep-muscle anatomical dissection windows on superficial back layers
+      const uWinMode = mat.userData.uWindowMode as { value: number } | undefined;
+      const uWinStr = mat.userData.uWindowStrength as { value: number } | undefined;
+      if (uWinMode && uWinStr) {
+        if (groupId === 'lats') {
+          uWinMode.value = 1.0;
+          uWinStr.value = openLumbarWindow ? 1.0 : 0.0;
+        } else if (groupId === 'trapezius') {
+          uWinMode.value = openThoracicRhomboids ? 3.0 : openThoracicErector ? 2.0 : 0.0;
+          uWinStr.value = openThoracicRhomboids || openThoracicErector ? 1.0 : 0.0;
+        } else {
+          uWinStr.value = 0.0;
+        }
+      }
+
       // Handle X-Ray translucency cleanly
       const wantTransparent = isXray;
       if (mat.transparent !== wantTransparent) {
@@ -1658,7 +1756,7 @@ export function updateAnatomyAtlasRig(
         mat.color.copy(isDimmed ? DIMMED_MUSCLE_COLOR : REST_MUSCLE_COLOR);
         mat.emissive.setRGB(0, 0, 0);
         mat.emissiveIntensity = 0;
-        mat.roughness = 0.52;
+        mat.roughness = 0.54;
         if (uAct) uAct.value = 0;
         continue;
       }
@@ -1676,8 +1774,8 @@ export function updateAnatomyAtlasRig(
           mat.color.copy(STAB_PEAK_COLOR);
           mat.emissive.copy(STAB_EMISSIVE_PEAK);
         }
-        mat.emissiveIntensity = 0.64;
-        mat.roughness = 0.32;
+        mat.emissiveIntensity = 0.72;
+        mat.roughness = 0.3;
         if (uAct) uAct.value = 1.0;
       } else if (isDimmed) {
         mat.color.copy(DIMMED_MUSCLE_COLOR);
@@ -1696,39 +1794,39 @@ export function updateAnatomyAtlasRig(
         mat.roughness = 0.58;
         if (uAct) uAct.value = 0;
       } else {
-        const intensity = THREE.MathUtils.clamp(
+        const norm = THREE.MathUtils.clamp(
           (act - INACTIVE_ACTIVATION_THRESHOLD) / (1 - INACTIVE_ACTIVATION_THRESHOLD),
           0,
           1
         );
+        // Immediate chroma onset above 18% + concave glow curve so 25-70% activations respond vividly at once
+        const satBlend = smoothstep(0.0, 0.1, norm);
+        const glowCurve = Math.pow(norm, 0.72);
 
         if (info.role === 'prime') {
-          // Protagonista: Coral-Crimson -> Deep Radiant Ruby-Scarlet (strongest tissue glow)
-          _colA.copy(PRIME_LOW_COLOR).lerp(PRIME_PEAK_COLOR, intensity);
-          _colE.copy(PRIME_EMISSIVE_LOW).lerp(PRIME_EMISSIVE_PEAK, intensity);
-          mat.color.copy(_colA);
+          _colA.copy(PRIME_LOW_COLOR).lerp(PRIME_PEAK_COLOR, norm);
+          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.8 + satBlend * 0.2);
+          _colE.copy(PRIME_EMISSIVE_LOW).lerp(PRIME_EMISSIVE_PEAK, norm);
           mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.16 + intensity * 0.44;
-          mat.roughness = 0.42 - intensity * 0.1;
-          if (uAct) uAct.value = 0.35 + intensity * 0.65;
+          mat.emissiveIntensity = 0.22 + glowCurve * 0.68;
+          mat.roughness = 0.42 - norm * 0.16;
+          if (uAct) uAct.value = 0.36 + norm * 0.64;
         } else if (info.role === 'synergist') {
-          // Sinergico: Burnished Gold-Amber -> Vivid Tangerine-Orange
-          _colA.copy(SYN_LOW_COLOR).lerp(SYN_PEAK_COLOR, intensity);
-          _colE.copy(SYN_EMISSIVE_LOW).lerp(SYN_EMISSIVE_PEAK, intensity);
-          mat.color.copy(_colA);
+          _colA.copy(SYN_LOW_COLOR).lerp(SYN_PEAK_COLOR, norm);
+          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.76 + satBlend * 0.24);
+          _colE.copy(SYN_EMISSIVE_LOW).lerp(SYN_EMISSIVE_PEAK, norm);
           mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.12 + intensity * 0.32;
-          mat.roughness = 0.45 - intensity * 0.09;
-          if (uAct) uAct.value = 0.28 + intensity * 0.57;
+          mat.emissiveIntensity = 0.18 + glowCurve * 0.52;
+          mat.roughness = 0.44 - norm * 0.14;
+          if (uAct) uAct.value = 0.3 + norm * 0.65;
         } else {
-          // Stabilizzatore: Cool Teal -> Luminous Cyan-Azure
-          _colA.copy(STAB_LOW_COLOR).lerp(STAB_PEAK_COLOR, intensity);
-          _colE.copy(STAB_EMISSIVE_LOW).lerp(STAB_EMISSIVE_PEAK, intensity);
-          mat.color.copy(_colA);
+          _colA.copy(STAB_LOW_COLOR).lerp(STAB_PEAK_COLOR, norm);
+          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.74 + satBlend * 0.26);
+          _colE.copy(STAB_EMISSIVE_LOW).lerp(STAB_EMISSIVE_PEAK, norm);
           mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.1 + intensity * 0.28;
-          mat.roughness = 0.46 - intensity * 0.09;
-          if (uAct) uAct.value = 0.24 + intensity * 0.54;
+          mat.emissiveIntensity = 0.16 + glowCurve * 0.44;
+          mat.roughness = 0.46 - norm * 0.14;
+          if (uAct) uAct.value = 0.26 + norm * 0.64;
         }
       }
     }

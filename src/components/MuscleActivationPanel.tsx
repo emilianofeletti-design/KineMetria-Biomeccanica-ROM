@@ -223,7 +223,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
 
                 <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                   <div
-                    className="h-full rounded-full transition-all duration-150"
+                    className="h-full rounded-full"
                     style={{
                       width: `${m.intensityPercent}%`,
                       backgroundColor: m.color,

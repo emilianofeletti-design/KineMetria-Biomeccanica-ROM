@@ -1,6 +1,7 @@
 import {
   Anthropometrics,
   BenchGrip,
+  BilateralCompensation,
   DynamicLoadSummary,
   ExerciseAnalysis,
   ExerciseId,
@@ -50,10 +51,164 @@ export const DEFAULT_SETTINGS: ExerciseSettings = {
   pullupGrip: 'shoulder',
   pullupGripWidthCm: 54,
   footAngleDeg: 18,
+  hipMobilityDeg: 125,
+  shoulderMobilityDeg: 180,
+  ankleAsymmetryDeg: 0,
+  unilateralBiasPct: 0,
   technicalFault: 'none',
   barbellLoadKg: 100,
   pullupAddedKg: 0,
 };
+
+export function computeBilateralCompensation(
+  exerciseId: ExerciseId,
+  settings: ExerciseSettings,
+  depthFactor: number
+): BilateralCompensation {
+  const ankleAsym = clamp(settings.ankleAsymmetryDeg ?? 0, -12, 12);
+  const biasPct = clamp(settings.unilateralBiasPct ?? 0, -25, 25);
+  const biasNorm = biasPct / 25;
+  const baseAnkle = clamp(settings.ankleMobilityDeg ?? 34, 16, 44);
+  const heelWedge = clamp(settings.squatHeelLiftCm ?? 0, 0, 2.5);
+
+  let pelvisShiftZCm = 0;
+  let torsoCounterShiftZCm = 0;
+  let leftHeelLiftCm = 0;
+  let rightHeelLiftCm = 0;
+  let leftKneeExtraValgusCm = 0;
+  let rightKneeExtraValgusCm = 0;
+  let barRollDeg = 0;
+  let leftArmDropCm = 0;
+  let rightArmDropCm = 0;
+  let leftElbowFlareExtraCm = 0;
+  let rightElbowFlareExtraCm = 0;
+  const notes: string[] = [];
+
+  if (exerciseId === 'squat') {
+    const leftMob = clamp(baseAnkle - (ankleAsym < 0 ? Math.abs(ankleAsym) : 0) + heelWedge * 4.2, 10, 48);
+    const rightMob = clamp(baseAnkle - (ankleAsym > 0 ? Math.abs(ankleAsym) : 0) + heelWedge * 4.2, 10, 48);
+    const reqAnkleDeg =
+      (settings.squatDepth === 'deep' ? 29 : settings.squatDepth === 'parallel' ? 23.5 : 17.5) *
+      (settings.squatBarPos === 'low' ? 0.8 : 1.0);
+    const activePhase = smoothstep(0.22, 1.0, depthFactor);
+    const leftDef = Math.max(0, reqAnkleDeg - leftMob) * activePhase;
+    const rightDef = Math.max(0, reqAnkleDeg - rightMob) * activePhase;
+
+    // Lateral hip shift away from stiffer ankle and toward dominant drive leg
+    const ankleShiftZ = -(ankleAsym / 12) * 5.0 * activePhase;
+    const biasShiftZ = biasNorm * 5.2 * (0.25 + 0.75 * depthFactor);
+    pelvisShiftZCm = clamp(ankleShiftZ + biasShiftZ, -6.8, 6.8);
+    torsoCounterShiftZCm = pelvisShiftZCm * 0.42;
+
+    const symLift = heelWedge < 1.2 ? clamp(Math.min(leftDef, rightDef) * 0.38, 0, 3.6) : 0;
+    leftHeelLiftCm = clamp(symLift + Math.max(0, leftDef - rightDef) * 0.38, 0, 3.8);
+    rightHeelLiftCm = clamp(symLift + Math.max(0, rightDef - leftDef) * 0.38, 0, 3.8);
+
+    leftKneeExtraValgusCm = clamp(
+      ((ankleAsym < 0 ? Math.abs(ankleAsym) / 12 : 0) * 3.0 + (biasNorm > 0 ? biasNorm * 2.5 : 0)) *
+        depthFactor,
+      0,
+      4.5
+    );
+    rightKneeExtraValgusCm = clamp(
+      ((ankleAsym > 0 ? Math.abs(ankleAsym) / 12 : 0) * 3.0 + (biasNorm < 0 ? Math.abs(biasNorm) * 2.5 : 0)) *
+        depthFactor,
+      0,
+      4.5
+    );
+    barRollDeg = clamp(-ankleShiftZ * 0.28 + biasNorm * 2.2, -4.5, 4.5);
+
+    if (Math.abs(ankleAsym) >= 4 && activePhase > 0.2) {
+      notes.push(
+        ankleAsym > 0
+          ? `Caviglia DX più rigida (${Math.round(rightMob)}°): bacino shiftato a SX e tallone DX compensato`
+          : `Caviglia SX più rigida (${Math.round(leftMob)}°): bacino shiftato a DX e tallone SX compensato`
+      );
+    } else if (symLift > 0.45) {
+      notes.push('Caviglia rigida: sollevamento compensatorio del tallone in buca');
+    }
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Spinta asimmetrica (+${biasPct}% DX): sovraccarico su anca e ginocchio destro`
+          : `Spinta asimmetrica (+${Math.abs(biasPct)}% SX): sovraccarico su anca e ginocchio sinistro`
+      );
+    }
+  } else if (exerciseId === 'deadlift') {
+    const setupWeight = 1 - 0.55 * depthFactor;
+    pelvisShiftZCm = clamp((biasNorm * 4.8 - (ankleAsym / 12) * 2.0) * setupWeight, -5.8, 5.8);
+    torsoCounterShiftZCm = pelvisShiftZCm * 0.48;
+    barRollDeg = clamp(biasNorm * 2.4 * (0.35 + 0.65 * depthFactor), -3.5, 3.5);
+    leftKneeExtraValgusCm = biasNorm > 0 ? biasNorm * 2.2 * setupWeight : 0;
+    rightKneeExtraValgusCm = biasNorm < 0 ? Math.abs(biasNorm) * 2.2 * setupWeight : 0;
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Tirata asimmetrica (+${biasPct}% DX): leggera inclinazione del bilanciere e rotazione pelvica`
+          : `Tirata asimmetrica (+${Math.abs(biasPct)}% SX): leggera inclinazione del bilanciere e rotazione pelvica`
+      );
+    }
+  } else if (exerciseId === 'bench') {
+    // In 3D supine Bench (head +X, chest +Y), anatomical SX = +Z (frontal[1]) and anatomical DX = -Z (frontal[0])
+    pelvisShiftZCm = clamp(-biasNorm * 2.0, -2.4, 2.4);
+    torsoCounterShiftZCm = pelvisShiftZCm * 0.65;
+    barRollDeg = clamp(-biasNorm * 4.4 * (0.35 + 0.65 * depthFactor), -4.8, 4.8);
+    rightArmDropCm = biasNorm > 0 ? -biasNorm * 2.4 * depthFactor : 0;
+    leftArmDropCm = biasNorm < 0 ? -Math.abs(biasNorm) * 2.4 * depthFactor : 0;
+    rightElbowFlareExtraCm = biasNorm > 0 ? biasNorm * 4.0 * depthFactor : 0;
+    leftElbowFlareExtraCm = biasNorm < 0 ? Math.abs(biasNorm) * 4.0 * depthFactor : 0;
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Spinta asimmetrica (+${biasPct}% DX): ritardo braccio SX e compenso deltoide/cuffia`
+          : `Spinta asimmetrica (+${Math.abs(biasPct)}% SX): ritardo braccio DX e compenso deltoide/cuffia`
+      );
+    }
+  } else if (exerciseId === 'ohp') {
+    pelvisShiftZCm = clamp(biasNorm * 3.2, -3.8, 3.8);
+    torsoCounterShiftZCm = pelvisShiftZCm * 0.65;
+    barRollDeg = clamp(biasNorm * 4.4 * (0.35 + 0.65 * depthFactor), -4.8, 4.8);
+    leftArmDropCm = biasNorm > 0 ? -biasNorm * 2.4 * depthFactor : 0;
+    rightArmDropCm = biasNorm < 0 ? -Math.abs(biasNorm) * 2.4 * depthFactor : 0;
+    leftElbowFlareExtraCm = biasNorm > 0 ? biasNorm * 4.0 * depthFactor : 0;
+    rightElbowFlareExtraCm = biasNorm < 0 ? Math.abs(biasNorm) * 4.0 * depthFactor : 0;
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Spinta asimmetrica (+${biasPct}% DX): ritardo braccio SX e compenso deltoide/cuffia`
+          : `Spinta asimmetrica (+${Math.abs(biasPct)}% SX): ritardo braccio DX e compenso deltoide/cuffia`
+      );
+    }
+  } else {
+    // Pull-up
+    pelvisShiftZCm = clamp(biasNorm * 5.6 * (0.3 + 0.7 * depthFactor), -6.2, 6.2);
+    torsoCounterShiftZCm = clamp(biasNorm * 4.2 * (0.3 + 0.7 * depthFactor), -4.8, 4.8);
+    leftElbowFlareExtraCm = biasNorm > 0 ? biasNorm * 3.8 * depthFactor : 0;
+    rightElbowFlareExtraCm = biasNorm < 0 ? Math.abs(biasNorm) * 3.8 * depthFactor : 0;
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Trazione asimmetrica (+${biasPct}% DX): deriva laterale verso il braccio destro`
+          : `Trazione asimmetrica (+${Math.abs(biasPct)}% SX): deriva laterale verso il braccio sinistro`
+      );
+    }
+  }
+
+  return {
+    pelvisShiftZCm,
+    torsoCounterShiftZCm,
+    leftHeelLiftCm,
+    rightHeelLiftCm,
+    leftKneeExtraValgusCm,
+    rightKneeExtraValgusCm,
+    barRollDeg,
+    leftArmDropCm,
+    rightArmDropCm,
+    leftElbowFlareExtraCm,
+    rightElbowFlareExtraCm,
+    compensationSummary: notes.length > 0 ? notes[0] : undefined,
+  };
+}
 
 export interface ExerciseFaultOption {
   id: TechnicalFaultId;
@@ -271,7 +426,7 @@ export function estimateFromHeight(heightCm: number, currentBodyWeightKg?: numbe
 
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
-const BAR_RADIUS_CM = 1.75; // 28-30mm Olympic bar shaft radius + mesh skin safety margin
+export const BAR_RADIUS_CM = 1.75; // 28-30mm Olympic bar shaft radius + mesh skin safety margin
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -300,7 +455,7 @@ function smoothMax(a: number, b: number, k = 1.1): number {
  * at a given vertical height queryY, accounting for segment tilt so a barbell at barX >= surfaceX + BAR_RADIUS_CM
  * is physically guaranteed never to penetrate the shin, patella, or anterior thigh.
  */
-function segmentAnteriorSurfaceX(
+export function segmentAnteriorSurfaceX(
   a: Point2D,
   b: Point2D,
   radiusAtA: number,
@@ -326,7 +481,7 @@ function segmentAnteriorSurfaceX(
  * Accounts for lateral thigh abduction (stance width + foot external rotation vs torso width),
  * knee valgus collapse, chest/abdomen depth, and thigh muscle thickness calibrated to BodyParts3D.
  */
-function computeMinHipClearanceDeg(
+export function computeMinHipClearanceDeg(
   anthro: Anthropometrics,
   stanceWidthCm: number,
   footAngleDeg: number,
@@ -338,27 +493,27 @@ function computeMinHipClearanceDeg(
   const massScale = clamp(Math.pow(Math.max(45, anthro.bodyWeightKg) / 72, 0.28), 0.88, 1.22);
 
   const hipHalfCm = Math.max(10.5, anthro.shoulderWidthCm * 0.34);
-  const torsoHalfZ = 14.5 * shoulderScaleZ;
-  const thighRadiusZ = 7.8 * massScale;
+  const torsoHalfZ = 11.8 * shoulderScaleZ;
+  const thighRadiusZ = 7.4 * massScale;
 
   let kneeHalfZ = Math.max(9.5, stanceWidthCm / 2 + clamp(footAngleDeg, -15, 45) * 0.28);
   if (isValgus) kneeHalfZ *= 0.72;
 
   const thighMidZ = lerp(hipHalfCm, kneeHalfZ, 0.62);
   const thighInnerEdgeZ = thighMidZ - thighRadiusZ;
-  const lateralOverlap = clamp((torsoHalfZ - thighInnerEdgeZ) / (thighRadiusZ * 1.45), 0, 1);
+  const lateralOverlap = clamp((torsoHalfZ - thighInnerEdgeZ) / (thighRadiusZ * 1.35), 0, 1);
 
-  const tissueScale = clamp(0.54 + 0.29 * chestScaleX + 0.17 * massScale, 0.9, 1.2);
+  const tissueScale = clamp(0.56 + 0.27 * chestScaleX + 0.17 * massScale, 0.9, 1.18);
   const baseMinDeg = isDeadlift
-    ? lerp(42, 55, lateralOverlap)
-    : lerp(46, 62, lateralOverlap);
+    ? lerp(32, 48, lateralOverlap)
+    : lerp(28, 52, lateralOverlap);
   return baseMinDeg * tissueScale;
 }
 
 /**
  * Multi-segment sagittal Center of Mass (X, Y in cm) using Winter (2009) anthropometric mass fractions.
  */
-function computeBodyCoM(joints: {
+export function computeBodyCoM(joints: {
   head: Point2D;
   shoulder: Point2D;
   hip: Point2D;
@@ -397,7 +552,7 @@ function computeBodyCoM(joints: {
   };
 }
 
-function computeSystemCoM(
+export function computeSystemCoM(
   bodyCoM: Point2D,
   bodyWeightKg: number,
   loadPos: Point2D,
@@ -421,7 +576,7 @@ export function cycleToDepth(progress: number): number {
   return 0.5 - 0.5 * Math.cos(Math.PI * raw);
 }
 
-function angleDegBetweenPoints(center: Point2D, p1: Point2D, p2: Point2D): number {
+export function angleDegBetweenPoints(center: Point2D, p1: Point2D, p2: Point2D): number {
   const a1 = Math.atan2(p1.y - center.y, p1.x - center.x);
   const a2 = Math.atan2(p2.y - center.y, p2.x - center.x);
   let diff = Math.abs((a1 - a2) * RAD_TO_DEG);
@@ -429,7 +584,7 @@ function angleDegBetweenPoints(center: Point2D, p1: Point2D, p2: Point2D): numbe
   return diff;
 }
 
-function makeAngleArc(
+export function makeAngleArc(
   id: string,
   label: string,
   vertex: Point2D,
@@ -463,7 +618,7 @@ function makeAngleArc(
  * bendSign = +1 bends counterclockwise (+offsetAngle from A->B vector),
  * bendSign = -1 bends clockwise (-offsetAngle from A->B vector).
  */
-function solveTwoLinkIK(
+export function solveTwoLinkIK(
   a: Point2D,
   b: Point2D,
   len1: number,
@@ -496,7 +651,7 @@ function solveTwoLinkIK(
  * Guarantees exact 3D segment lengths (upperArmCm and forearmCm) using a directional
  * pole vector (poleDirX, poleDirY, poleDirZ) so elbows never flip or jump near 180° lockout.
  */
-function solveArm3D(
+export function solveArm3D(
   shoulderX: number,
   shoulderY: number,
   shoulderZ: number,
@@ -580,7 +735,7 @@ function solveArm3D(
  * (targetElbowZ), keeping forearms cleanly aligned beneath the hands without anomalous lateral flare
  * while preserving exact 3D upperArmCm and forearmCm lengths (0.0 cm stretch).
  */
-function solveArm3DWithTargetZ(
+export function solveArm3DWithTargetZ(
   shoulderX: number,
   shoulderY: number,
   shoulderZ: number,
@@ -679,7 +834,7 @@ function solveArm3DWithTargetZ(
  * Pythagorean sagittal projections (effFemur, effTibia) so 3D rigid bone lengths are conserved
  * identically to 0.0 cm across Squat, Deadlift (Sumo & Regular), Bench, OHP, and Pull-up.
  */
-function computeLowerBodyLateralZ(
+export function computeLowerBodyLateralZ(
   exerciseId: ExerciseId,
   anthro: Anthropometrics,
   settings: ExerciseSettings,
@@ -785,7 +940,7 @@ function computeLowerBodyLateralZ(
  * - Regular Deadlift: hands strictly OUTSIDE the knees/shins (handHalf >= kneeHalfSetup + 5.0 cm)
  * - All exercises: lateral shoulder-to-hand span stays within real anatomical arm reach.
  */
-function getConstrainedGripHalfCm(
+export function getConstrainedGripHalfCm(
   exerciseId: ExerciseId,
   anthro: Anthropometrics,
   settings: ExerciseSettings
@@ -834,9 +989,14 @@ function solveSquatFrame(
   const footAngleDeg = clamp(settings.footAngleDeg ?? 18, -15, 45);
   const fault = settings.technicalFault;
 
-  const ankleHeight = 8 + heelLiftCm * 0.65; // malleolus height above floor + shoe heel lift
+  const ankleAsymDeg = clamp(settings.ankleAsymmetryDeg ?? 0, -12, 12);
+  const comp = computeBilateralCompensation('squat', settings, depthFactor);
+  const symCompHeelLift = Math.min(comp.leftHeelLiftCm, comp.rightHeelLiftCm);
+  const effectiveVisualHeelLift = heelLiftCm + symCompHeelLift;
+
+  const ankleHeight = 8 + effectiveVisualHeelLift * 0.65; // malleolus height above floor + shoe/comp heel lift
   const ankle: Point2D = { x: -4.8, y: ankleHeight };
-  const footHeel: Point2D = { x: -9.5, y: heelLiftCm };
+  const footHeel: Point2D = { x: -9.5, y: effectiveVisualHeelLift };
   const footToe: Point2D = { x: 14.0, y: 0 };
 
   // Exact 3D bilateral lower-body sagittal projections (zero 3D femur/tibia stretch!)
@@ -844,17 +1004,22 @@ function solveSquatFrame(
   const effFemur = legs.effFemur;
   const effTibia = legs.effTibia;
 
-  // Max knee forward travel constrained by ankle mobility + heel wedge + foot rotation
+  // Max knee forward travel constrained by ankle mobility + heel wedge + foot rotation + asymmetry
   const footMobBonusDeg = footAngleDeg < 0 ? footAngleDeg * 0.45 : Math.min(3.5, footAngleDeg * 0.08);
   const wideStanceShinFactor = clamp(1 - Math.max(0, stanceWidthCm - 46) * 0.0055, 0.72, 1.04);
-  const effectiveAnkleDeg = clamp(settings.ankleMobilityDeg + heelLiftCm * 4.2 + footMobBonusDeg, 12, 48);
+  const asymPenaltyDeg = Math.abs(ankleAsymDeg) * 0.35;
+  const effectiveAnkleDeg = clamp(
+    settings.ankleMobilityDeg - asymPenaltyDeg + heelLiftCm * 4.2 + footMobBonusDeg,
+    12,
+    48
+  );
   const maxDorsiflexionRad = effectiveAnkleDeg * DEG_TO_RAD;
   const maxShinAngleFromVertical = clamp(maxDorsiflexionRad, 0.22, 0.84) * wideStanceShinFactor;
   const shinAngleStart = 0.075;
   const shinAnglePeak =
     settings.squatBarPos === 'high'
-      ? maxShinAngleFromVertical * (settings.squatDepth === 'deep' ? 1.0 : 0.88)
-      : maxShinAngleFromVertical * 0.72;
+      ? maxShinAngleFromVertical * (settings.squatDepth === 'deep' ? 1.0 : settings.squatDepth === 'parallel' ? 0.86 : 0.68)
+      : maxShinAngleFromVertical * (settings.squatDepth === 'deep' ? 0.80 : 0.72);
 
   const shinAngle = lerp(shinAngleStart, shinAnglePeak, depthFactor);
 
@@ -863,9 +1028,16 @@ function solveSquatFrame(
     y: ankle.y + effTibia * Math.cos(shinAngle),
   };
 
-  // Femur angle from horizontal at peak depth
+  // Femur angle from horizontal at peak depth:
+  // Half: +26° above horizontal | Parallel: 0° (hip joint level on horizontal knee line) | Deep: -15° high-bar (-9° low-bar)
   const peakFemurAngleAboveHorizDeg =
-    settings.squatDepth === 'half' ? 26 : settings.squatDepth === 'parallel' ? 2 : -14;
+    settings.squatDepth === 'half'
+      ? 26
+      : settings.squatDepth === 'parallel'
+      ? 0
+      : settings.squatBarPos === 'low'
+      ? -9
+      : -15;
   const startFemurAngleDeg = 94.5;
   const nominalFemurAngleDeg = lerp(startFemurAngleDeg, peakFemurAngleAboveHorizDeg, depthFactor);
 
@@ -895,7 +1067,7 @@ function solveSquatFrame(
     };
     const reachC = targetBarX - h.x;
     const rawTheta = Math.asin(clamp(reachC / barArmR, -0.92, 0.92)) + barArmPhi;
-    const theta = clamp(rawTheta, 0.08, 1.24);
+    const theta = clamp(rawTheta, 0.08, 1.10);
     const sh: Point2D = {
       x: h.x + anthro.torsoCm * Math.sin(theta),
       y: h.y + anthro.torsoCm * Math.cos(theta),
@@ -983,17 +1155,29 @@ function solveSquatFrame(
     makeAngleArc('ankle', 'Caviglia (Dorsiflessione)', ankle, knee, { x: ankle.x, y: ankle.y + 20 }, '#D97706'),
   ];
 
+  const hipMobLimitDeg = clamp(settings.hipMobilityDeg ?? 125, 85, 135);
+  const hipFlexionDemandDeg = 180 - hipAngle - 24;
+  const hipMobilityDeficitDeg = Math.max(0, hipFlexionDemandDeg - hipMobLimitDeg);
+  const mobButtWinkFactor =
+    hipMobilityDeficitDeg > 2.0
+      ? clamp(hipMobilityDeficitDeg / 18, 0, 0.95) * smoothstep(0.28, 1.0, depthFactor)
+      : 0;
+  const effectiveButtWink = Math.max(buttWinkFactor, mobButtWinkFactor);
+
   const hipMomentArmCm = Math.abs(barPosition.x - hip.x);
   const kneeMomentArmCm = Math.abs(knee.x - barPosition.x);
-  const l5x = lerp(hip.x, shoulder.x, 0.16) - buttWinkFactor * 4.5;
+  const l5x = lerp(hip.x, shoulder.x, 0.16) - effectiveButtWink * 4.5;
   const lumbarMomentArmCm = Math.abs(barPosition.x - l5x);
 
   const barLoadKg = clamp(settings.barbellLoadKg || 100, 20, 350);
   const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
   const concentricBoost = progress > 0.5 && progress < 0.96 ? 1.04 : 1.0;
 
-  const lumbarFaultMult = 1 + buttWinkFactor * 0.38;
-  const kneeValgusMult = fault === 'knee_valgus' ? 1 + 0.22 * depthFactor : 1;
+  const lumbarFaultMult = 1 + effectiveButtWink * 0.38;
+  const kneeValgusMult =
+    fault === 'knee_valgus'
+      ? 1 + 0.22 * depthFactor
+      : 1 + clamp((comp.leftKneeExtraValgusCm + comp.rightKneeExtraValgusCm) * 0.025, 0, 0.18);
 
   const torques: JointTorque[] = [
     {
@@ -1027,7 +1211,7 @@ function solveSquatFrame(
 
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
-  const lumbarCurveOffsetCm = buttWinkFactor * 8.2;
+  const lumbarCurveOffsetCm = effectiveButtWink * 8.2;
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'knee_valgus') {
@@ -1045,6 +1229,41 @@ function solveSquatFrame(
       level: 'high',
       stressDeltaLabel: 'Taglio L5/S1 +38%',
       note: 'Retroversione pelvica in buca: perdita della curva neutra con aumento dello stress discale.',
+    };
+  } else if (Math.abs(ankleAsymDeg) >= 4 && depthFactor > 0.25) {
+    const stiffSide = ankleAsymDeg > 0 ? 'DX' : 'SX';
+    const mobileSide = ankleAsymDeg > 0 ? 'SX' : 'DX';
+    jointStress = {
+      jointLabel: `Caviglia ${stiffSide} & Bacino`,
+      faultLabel: `Asimmetria Caviglia (${Math.abs(ankleAsymDeg)}° ${stiffSide})`,
+      level: Math.abs(ankleAsymDeg) >= 8 ? 'high' : 'caution',
+      stressDeltaLabel: `Shift Bacino ${Math.abs(comp.pelvisShiftZCm).toFixed(1)} cm ${mobileSide}`,
+      note: `La caviglia ${stiffSide} rigida forza lo spostamento laterale del bacino verso ${mobileSide} e il sollevamento compensatorio del tallone.`,
+    };
+  } else if (symCompHeelLift > 0.45) {
+    jointStress = {
+      jointLabel: 'Caviglia & Ginocchio',
+      faultLabel: `Caviglia Rigida (${settings.ankleMobilityDeg}°)`,
+      level: symCompHeelLift > 1.8 ? 'high' : 'caution',
+      stressDeltaLabel: `Tallone +${symCompHeelLift.toFixed(1)} cm`,
+      note: 'Dorsiflessione insufficiente per la profondità scelta: il tallone si solleva in buca. Aggiungi scarpe con tacco o passa a Low-Bar.',
+    };
+  } else if (mobButtWinkFactor > 0.25) {
+    jointStress = {
+      jointLabel: 'Anca & Lombare L5/S1',
+      faultLabel: `Compenso Mobilità Anca (${hipMobLimitDeg}°)`,
+      level: mobButtWinkFactor > 0.52 ? 'high' : 'caution',
+      stressDeltaLabel: `Retroversione +${Math.round(mobButtWinkFactor * 38)}% L5/S1`,
+      note: 'La flessione d’anca richiesta supera il limite impostato: il bacino ruota posteriormente (butt-wink). Prova stance più largo o mezzo squat.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
+    jointStress = {
+      jointLabel: `Anca & Ginocchio ${domSide}`,
+      faultLabel: `Asimmetria Spinta (+${Math.abs(settings.unilateralBiasPct)}% ${domSide})`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Deriva Laterale ${Math.abs(comp.pelvisShiftZCm).toFixed(1)} cm`,
+      note: `Carico sbilanciato sull’arto ${domSide}: shift pelvico laterale e coppia asimmetrica su ginocchio e lombare.`,
     };
   } else if (footAngleDeg < -4) {
     jointStress = {
@@ -1070,10 +1289,12 @@ function solveSquatFrame(
       : progress < 0.45
       ? 'Fase Eccentrica (Discesa)'
       : progress <= 0.55
-      ? fault === 'butt_wink'
+      ? fault === 'butt_wink' || mobButtWinkFactor > 0.35
         ? 'Buca · Retroversione Lombare (Butt-Wink)'
         : fault === 'knee_valgus'
         ? 'Buca · Collasso Valgo Ginocchia'
+        : Math.abs(comp.pelvisShiftZCm) > 2.0
+        ? 'Buca · Compenso Asimmetrico Bacino'
         : 'Punto Morto Inferiore (Buca)'
       : 'Fase Concentrica (Spinta)';
 
@@ -1084,6 +1305,7 @@ function solveSquatFrame(
     com,
     lumbarCurveOffsetCm,
     jointStress,
+    compensation: comp,
     joints: {
       ankle,
       knee,
@@ -1185,7 +1407,7 @@ export function getBenchChestAnchor(
  * Singularity-free 3D rigid two-link arm IK for supine Bench Press (Shoulder -> Elbow -> Bar Grip).
  * Uses smooth directional poles so elbows never jump near 180° lockout (including elbow_flare_90).
  */
-function solveBenchArm3D(
+export function solveBenchArm3D(
   shoulderX: number,
   shoulderY: number,
   shoulderZ: number,
@@ -1356,6 +1578,10 @@ function solveBenchFrame(
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
 
+  const comp = computeBilateralCompensation('bench', settings, depthFactor);
+  const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
+  const shMobDeficit = Math.max(0, 165 - shMobDeg) * depthFactor;
+
   let jointStress: JointStressAlert | null = null;
   if (fault === 'elbow_flare_90') {
     jointStress = {
@@ -1372,6 +1598,23 @@ function solveBenchFrame(
       level: 'high',
       stressDeltaLabel: 'Taglio Gomito +35%',
       note: 'Perdita dell’impilamento verticale polso-gomito: momento parassita su avambraccio e spalla.',
+    };
+  } else if (shMobDeficit > 5) {
+    jointStress = {
+      jointLabel: 'Capsula Anteriore Spalla',
+      faultLabel: `Mobilità Spalla Ridotta (${shMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: `Stress Cuffia +${Math.round(shMobDeficit * 1.6)}%`,
+      note: 'Estensione gleno-omerale limitata al contatto al petto: usa una board o presa leggermente più stretta.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const lagSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'SX' : 'DX';
+    jointStress = {
+      jointLabel: `Spalla & Pettorale ${lagSide}`,
+      faultLabel: `Spinta Asimmetrica (Inclinazione ${Math.abs(comp.barRollDeg).toFixed(1)}°)`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Ritardo Braccio ${lagSide}`,
+      note: `Bilanciere inclinato sul piano frontale: il gomito ${lagSide} si apre per compensare il deficit di spinta.`,
     };
   }
 
@@ -1397,6 +1640,7 @@ function solveBenchFrame(
     com,
     lumbarCurveOffsetCm: -anchor.spineArchCm,
     jointStress,
+    compensation: comp,
     joints: {
       ankle,
       knee,
@@ -1658,15 +1902,25 @@ function solveDeadliftFrame(
     makeAngleArc('knee', 'Ginocchio', knee, ankle, hip, '#2563EB'),
   ];
 
+  const comp = computeBilateralCompensation('deadlift', settings, liftFactor);
+  const hipMobLimitDeg = clamp(settings.hipMobilityDeg ?? 125, 85, 135);
+  const hipFlexionDemandDeg = 180 - hipAngle - 18;
+  const hipFlexDeficitDeg = Math.max(0, hipFlexionDemandDeg - hipMobLimitDeg);
+  const mobRounding =
+    hipFlexDeficitDeg > 2.0
+      ? clamp(hipFlexDeficitDeg / 18, 0, 0.92) * (1 - smoothstep(0.18, 0.88, liftFactor))
+      : 0;
+  const effectiveRounding = Math.max(roundingIntensity, mobRounding);
+
   const hipMomentArmCm = Math.abs(barPosition.x - hip.x);
   const kneeMomentArmCm = Math.abs(knee.x - barPosition.x);
-  const l5x = lerp(hip.x, shoulder.x, 0.16) - roundingIntensity * 5.2;
+  const l5x = lerp(hip.x, shoulder.x, 0.16) - effectiveRounding * 5.2;
   const lumbarMomentArmCm = Math.abs(barPosition.x - l5x);
 
   const barLoadKg = clamp(settings.barbellLoadKg || 100, 20, 350);
   const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
   const concentricBoost = progress > 0.02 && progress < 0.48 ? 1.04 : 1.0;
-  const lumbarShearMult = 1 + roundingIntensity * 0.48;
+  const lumbarShearMult = 1 + effectiveRounding * 0.48;
 
   const torques: JointTorque[] = [
     {
@@ -1697,7 +1951,7 @@ function solveDeadliftFrame(
 
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
-  const lumbarCurveOffsetCm = roundingIntensity * 10.5;
+  const lumbarCurveOffsetCm = effectiveRounding * 10.5;
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'lumbar_rounding') {
@@ -1716,6 +1970,23 @@ function solveDeadliftFrame(
       stressDeltaLabel: 'Leva Lombare +44%',
       note: 'Il bilanciere scivola +8 cm avanti: raddoppia la coppia parassita su erettori e catena posteriore.',
     };
+  } else if (mobRounding > 0.22) {
+    jointStress = {
+      jointLabel: 'Anca & Lombare L5/S1',
+      faultLabel: `Compenso Mobilità Anca (${hipMobLimitDeg}°)`,
+      level: mobRounding > 0.5 ? 'high' : 'caution',
+      stressDeltaLabel: `Cifosi Setup +${Math.round(mobRounding * 48)}% L5/S1`,
+      note: 'La flessione d’anca in partenza supera la mobilità impostata: la schiena compensa flettendosi. Prova lo stile Sumo o i blocchi 30 cm.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
+    jointStress = {
+      jointLabel: `Anca & Lombare (${domSide})`,
+      faultLabel: `Tirata Asimmetrica (+${Math.abs(settings.unilateralBiasPct)}% ${domSide})`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Tilt Barra ${Math.abs(comp.barRollDeg).toFixed(1)}°`,
+      note: `Spinta dominante a ${domSide}: shift pelvico e lieve inclinazione del bilanciere nello stacco da terra.`,
+    };
   } else if (settings.deadliftStyle === 'sumo' && footAngleDeg < 10) {
     jointStress = {
       jointLabel: 'Anca & Ginocchio (Sumo)',
@@ -1729,7 +2000,7 @@ function solveDeadliftFrame(
   const styleTag = settings.deadliftStyle === 'sumo' ? 'Sumo' : 'Regular';
   const phaseLabel =
     progress < 0.08 || progress > 0.92
-      ? fault === 'lumbar_rounding'
+      ? fault === 'lumbar_rounding' || mobRounding > 0.3
         ? `Setup (${styleTag}) · Cifosi Lombare`
         : fault === 'bar_drift'
         ? `Setup (${styleTag}) · Barra Lontana`
@@ -1747,6 +2018,7 @@ function solveDeadliftFrame(
     com,
     lumbarCurveOffsetCm,
     jointStress,
+    compensation: comp,
     joints: {
       ankle,
       knee,
@@ -1800,10 +2072,14 @@ function solveOhpFrame(
   const effTibia = legs.effTibia;
   const effFemur = legs.effFemur;
 
-  // Thoracic layback & "head through the window" phase curve
+  // Thoracic layback & "head through the window" phase curve + overhead shoulder mobility compensation
+  const comp = computeBilateralCompensation('ohp', settings, pushFactor);
+  const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
+  const overheadDeficitDeg = Math.max(0, 174 - shMobDeg) * smoothstep(0.32, 1.0, pushFactor);
+
   const clearWave = Math.sin(clamp(pushFactor / 0.6, 0, 1) * Math.PI);
   const rackLaybackDecay = 1 - smoothstep(0.34, 0.76, pushFactor);
-  const hyperExtBonus = fault === 'lumbar_hyperext' ? 14.5 + 4.0 * pushFactor : 0;
+  const hyperExtBonus = (fault === 'lumbar_hyperext' ? 14.5 + 4.0 * pushFactor : 0) + overheadDeficitDeg * 0.56;
   const torsoLaybackDeg = 9.0 * rackLaybackDecay + 6.4 * clearWave + hyperExtBonus;
   const torsoLaybackRad = torsoLaybackDeg * DEG_TO_RAD;
 
@@ -1814,7 +2090,8 @@ function solveOhpFrame(
   const hipForwardShift =
     (2.4 + 1.4 * loadRatio) * rackLaybackDecay +
     2.2 * clearWave +
-    (fault === 'lumbar_hyperext' ? 6.8 : 0);
+    (fault === 'lumbar_hyperext' ? 6.8 : 0) +
+    overheadDeficitDeg * 0.22;
 
   const knee: Point2D = {
     x: ankle.x + hipForwardShift * 0.42,
@@ -1832,7 +2109,7 @@ function solveOhpFrame(
   };
 
   const headThroughWindow =
-    fault === 'bar_forward' || fault === 'lumbar_hyperext'
+    fault === 'bar_forward' || fault === 'lumbar_hyperext' || overheadDeficitDeg > 6
       ? smoothstep(0.52, 0.9, pushFactor) * 0.25
       : smoothstep(0.52, 0.9, pushFactor);
   const head: Point2D = {
@@ -1879,7 +2156,8 @@ function solveOhpFrame(
   const topBarY =
     lockoutShoulderY +
     Math.sqrt(Math.max(250, totalArmReach * totalArmReach - lateralDelta * lateralDelta)) -
-    (fault === 'lumbar_hyperext' ? 3.0 : 0);
+    (fault === 'lumbar_hyperext' ? 3.0 : 0) -
+    overheadDeficitDeg * 0.14;
   let barY = lerp(startBarY, topBarY, pushFactor);
 
   // Hard collision-free horizontal bar trajectory: vertical off clavicles, clearing face, then head through the window
@@ -1887,8 +2165,9 @@ function solveOhpFrame(
   const faceBand = 1 - smoothstep(14.0, 22.5, Math.abs(barY - head.y));
   const chestBand = 1 - smoothstep(5.5, 13.5, Math.max(0, barY - liveShelf.y));
 
-  // Fault: bar_forward presses +9.8 cm ahead of stacked shoulder/midfoot line
-  const forwardDriftX = fault === 'bar_forward' ? 9.8 * (0.35 + 0.65 * pushFactor) : 0;
+  // Fault: bar_forward presses +9.8 cm ahead of stacked shoulder/midfoot line; shoulder mobility deficit shifts bar forward slightly
+  const forwardDriftX =
+    (fault === 'bar_forward' ? 9.8 * (0.35 + 0.65 * pushFactor) : 0) + overheadDeficitDeg * 0.24;
   const desiredBarX = lerp(setupShelf.x, shoulder.x + 0.6, smoothstep(0.46, 0.92, pushFactor)) + forwardDriftX;
   let barX = desiredBarX;
   if (chestBand > 0.01) {
@@ -1967,7 +2246,8 @@ function solveOhpFrame(
 
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
-  const lumbarCurveOffsetCm = fault === 'lumbar_hyperext' ? -8.5 : 0;
+  const lumbarCurveOffsetCm =
+    fault === 'lumbar_hyperext' ? -8.5 : -clamp(overheadDeficitDeg * 0.3, 0, 8.2);
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'lumbar_hyperext') {
@@ -1986,6 +2266,23 @@ function solveOhpFrame(
       stressDeltaLabel: 'Leva Spalla +62%',
       note: 'Traiettoria troppo avanzata: aumenta il braccio di leva sul deltoide e sposta il baricentro.',
     };
+  } else if (overheadDeficitDeg > 4.5) {
+    jointStress = {
+      jointLabel: 'Spalla & Lombare L5/S1',
+      faultLabel: `Compenso Mobilità Spalla (${shMobDeg}°)`,
+      level: overheadDeficitDeg > 13 ? 'high' : 'caution',
+      stressDeltaLabel: `Iperlordosi +${Math.round(overheadDeficitDeg * 1.9)}%`,
+      note: 'Flessione overhead limitata: il tratto lombare si inarca per portare il bilanciere sopra la base di appoggio.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const lagSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'SX' : 'DX';
+    jointStress = {
+      jointLabel: `Spalla & Braccio ${lagSide}`,
+      faultLabel: `Spinta Asimmetrica (Tilt ${Math.abs(comp.barRollDeg).toFixed(1)}°)`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Compenso ${lagSide}`,
+      note: `Spinta dominante sul lato opposto: il bilanciere si inclina sopra la testa e sovraccarica cuffia e trapezio.`,
+    };
   }
 
   const phaseLabel =
@@ -1996,8 +2293,8 @@ function solveOhpFrame(
       : progress < 0.45
       ? 'Passaggio Testa & Chiusura Verticale'
       : progress <= 0.55
-      ? fault === 'lumbar_hyperext'
-        ? 'Lockout · Iperestensione Lombare'
+      ? fault === 'lumbar_hyperext' || overheadDeficitDeg > 8
+        ? 'Lockout · Compenso Iperestensione Lombare'
         : fault === 'bar_forward'
         ? 'Lockout · Bilanciere Fuori Asse'
         : 'Lockout Overhead (Allineamento Baricentrico)'
@@ -2010,6 +2307,7 @@ function solveOhpFrame(
     com,
     lumbarCurveOffsetCm,
     jointStress,
+    compensation: comp,
     joints: {
       ankle,
       knee,
@@ -2153,15 +2451,16 @@ function solvePullupFrame(
   const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
   const addedKg = clamp(settings.pullupAddedKg || 0, 0, 80);
 
+  const pullLegs = computeLowerBodyLateralZ('pullup', anthro, settings, pullFactor);
   const evalLegsForAngle = (angleDeg: number) => {
     const rad = angleDeg * DEG_TO_RAD;
     const kn: Point2D = {
-      x: hip.x + anthro.femurCm * Math.sin(rad),
-      y: hip.y - anthro.femurCm * Math.cos(rad),
+      x: hip.x + pullLegs.effFemur * Math.sin(rad),
+      y: hip.y - pullLegs.effFemur * Math.cos(rad),
     };
     const an: Point2D = {
-      x: kn.x + anthro.tibiaCm * Math.sin(rad),
-      y: kn.y - anthro.tibiaCm * Math.cos(rad),
+      x: kn.x + pullLegs.effTibia * Math.sin(rad),
+      y: kn.y - pullLegs.effTibia * Math.cos(rad),
     };
     const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee: kn, ankle: an });
     const sysCoM = computeSystemCoM(bodyCoM, bwKg, hip, addedKg);
@@ -2246,7 +2545,12 @@ function solvePullupFrame(
     },
   ];
 
-  const lumbarCurveOffsetCm = fault === 'neck_poke' ? 6.8 * pullFactor : 0;
+  const comp = computeBilateralCompensation('pullup', settings, pullFactor);
+  const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
+  const pullHangMobDeficit = Math.max(0, 170 - shMobDeg) * (1 - pullFactor * 0.7);
+
+  const lumbarCurveOffsetCm =
+    fault === 'neck_poke' ? 6.8 * pullFactor : pullHangMobDeficit > 4 ? pullHangMobDeficit * 0.25 : 0;
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'neck_poke') {
@@ -2264,6 +2568,23 @@ function solvePullupFrame(
       level: 'caution',
       stressDeltaLabel: `Deriva CoM ${com.x >= 0 ? '+' : ''}${com.x.toFixed(0)} cm`,
       note: 'Il baricentro esce dalla verticale della sbarra generando slancio balistico e minore tensione controllata.',
+    };
+  } else if (pullHangMobDeficit > 6) {
+    jointStress = {
+      jointLabel: 'Spalla & Gran Dorsale',
+      faultLabel: `Mobilità Overhead Ridotta (${shMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: 'Sospensione Compensata',
+      note: 'Flessione overhead limitata in sospensione: il rachide compensa in cifosi e aumenta la tensione sul capo lungo del bicipite.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
+    jointStress = {
+      jointLabel: `Dorsale & Spalla ${domSide}`,
+      faultLabel: `Trazione Asimmetrica (+${Math.abs(settings.unilateralBiasPct)}% ${domSide})`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Shift Laterale ${Math.abs(comp.pelvisShiftZCm).toFixed(1)} cm`,
+      note: `Trazione dominante a ${domSide}: traslazione laterale del bacino e apertura asimmetrica dei gomiti.`,
     };
   }
 
@@ -2289,6 +2610,7 @@ function solvePullupFrame(
     com,
     lumbarCurveOffsetCm,
     jointStress,
+    compensation: comp,
     joints: {
       ankle,
       knee,
@@ -2533,10 +2855,11 @@ export function solveFrontalFrame(
   exerciseId: ExerciseId,
   anthro: Anthropometrics,
   settings: ExerciseSettings,
-  progress: number
+  progress: number,
+  customPose?: { overrideFrame?: KinematicFrame; customElbowZCm?: number }
 ): FrontalFrame {
-  const sag = solveExerciseFrame(exerciseId, anthro, settings, progress);
-  const depthFactor = cycleToDepth(progress);
+  const sag = customPose?.overrideFrame ?? solveExerciseFrame(exerciseId, anthro, settings, progress);
+  const depthFactor = cycleToDepth(sag.progress);
 
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const footAngleDeg = clamp(settings.footAngleDeg ?? 18, -15, 45);
@@ -2553,7 +2876,9 @@ export function solveFrontalFrame(
   const handHalf = getConstrainedGripHalfCm(exerciseId, anthro, settings);
   let elbowHalf = handHalf;
 
-  if (exerciseId === 'squat') {
+  if (customPose?.customElbowZCm !== undefined) {
+    elbowHalf = customPose.customElbowZCm;
+  } else if (exerciseId === 'squat') {
     const torsoLeanRad = (sag.metrics.torsoLeanDeg ?? 25) * DEG_TO_RAD;
     elbowHalf = solveArm3D(
       sag.joints.shoulder.x,
@@ -2641,28 +2966,64 @@ export function solveFrontalFrame(
   const headY = sag.joints.head.y;
   const footY = Math.min(sag.joints.footHeel?.y ?? 0, sag.joints.footToe?.y ?? 0);
 
-  const pair = (xAbs: number, y: number): [Point2D, Point2D] => [
-    { x: -xAbs, y },
-    { x: xAbs, y },
-  ];
+  const comp = sag.compensation ?? computeBilateralCompensation(exerciseId, settings, depthFactor);
+  const pelvisShiftX = comp.pelvisShiftZCm;
+  const torsoShiftX = comp.torsoCounterShiftZCm;
+  const barRollRad = comp.barRollDeg * DEG_TO_RAD;
+  const leftWristDeltaY = exerciseId === 'pullup' ? 0 : -handHalf * Math.sin(barRollRad);
+  const rightWristDeltaY = exerciseId === 'pullup' ? 0 : handHalf * Math.sin(barRollRad);
+  const symHeelLift = Math.min(comp.leftHeelLiftCm, comp.rightHeelLiftCm);
+  const leftAnkleExtraY =
+    exerciseId === 'squat' ? Math.max(0, comp.leftHeelLiftCm - symHeelLift) * 0.65 : 0;
+  const rightAnkleExtraY =
+    exerciseId === 'squat' ? Math.max(0, comp.rightHeelLiftCm - symHeelLift) * 0.65 : 0;
 
   const toeLateralExtra = Math.sin(kneeTrackRad) * 13.5;
 
+  const legPelvisShiftX = exerciseId === 'pullup' ? pelvisShiftX : pelvisShiftX * 0.35;
+  const footPelvisShiftX = exerciseId === 'pullup' ? pelvisShiftX : 0;
+
+  const leftKneeX = -Math.max(8.5, kneeHalf - comp.leftKneeExtraValgusCm) + legPelvisShiftX;
+  const rightKneeX = Math.max(8.5, kneeHalf - comp.rightKneeExtraValgusCm) + legPelvisShiftX;
+
   return {
     barY: exerciseId === 'pullup' ? wristY : sag.barPosition.y,
+    barRollDeg: exerciseId === 'pullup' ? 0 : comp.barRollDeg,
+    heelLiftCm: [comp.leftHeelLiftCm, comp.rightHeelLiftCm],
     barHalfWidthCm: Math.max(66, handHalf + 26),
     handHalfSpanCm: handHalf,
     stanceHalfWidthCm: stanceHalf,
-    head: { x: 0, y: headY },
-    neckBase: { x: 0, y: shoulderY + 2 },
-    pelvisCenter: { x: 0, y: hipY },
-    shoulders: pair(shoulderHalf, shoulderY),
-    elbows: pair(elbowHalf, elbowY),
-    wrists: pair(handHalf, wristY),
-    hips: pair(hipHalf, hipY),
-    knees: pair(kneeHalf, kneeY),
-    ankles: pair(stanceHalf, ankleY),
-    feetOuter: pair(Math.max(4.5, stanceHalf + toeLateralExtra), footY),
+    head: { x: torsoShiftX * 0.78, y: headY },
+    neckBase: { x: torsoShiftX, y: shoulderY + 2 },
+    pelvisCenter: { x: pelvisShiftX, y: hipY },
+    shoulders: [
+      { x: -shoulderHalf + torsoShiftX, y: shoulderY },
+      { x: shoulderHalf + torsoShiftX, y: shoulderY },
+    ],
+    elbows: [
+      { x: -elbowHalf - comp.leftElbowFlareExtraCm + torsoShiftX * 0.45, y: elbowY + comp.leftArmDropCm * 0.4 },
+      { x: elbowHalf + comp.rightElbowFlareExtraCm + torsoShiftX * 0.45, y: elbowY + comp.rightArmDropCm * 0.4 },
+    ],
+    wrists: [
+      { x: -handHalf, y: wristY + leftWristDeltaY },
+      { x: handHalf, y: wristY + rightWristDeltaY },
+    ],
+    hips: [
+      { x: -hipHalf + pelvisShiftX, y: hipY },
+      { x: hipHalf + pelvisShiftX, y: hipY },
+    ],
+    knees: [
+      { x: leftKneeX, y: kneeY },
+      { x: rightKneeX, y: kneeY },
+    ],
+    ankles: [
+      { x: -stanceHalf + footPelvisShiftX, y: ankleY + leftAnkleExtraY },
+      { x: stanceHalf + footPelvisShiftX, y: ankleY + rightAnkleExtraY },
+    ],
+    feetOuter: [
+      { x: -Math.max(4.5, stanceHalf + toeLateralExtra) + footPelvisShiftX, y: footY },
+      { x: Math.max(4.5, stanceHalf + toeLateralExtra) + footPelvisShiftX, y: footY },
+    ],
   };
 }
 

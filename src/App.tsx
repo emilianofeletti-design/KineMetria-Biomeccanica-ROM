@@ -2,11 +2,18 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, Ruler, SlidersHorizontal } from 'lucide-react';
 import { buildBiomechanicalProfile } from './biomechanics/advisor';
 import {
+  DraggableJointId,
+  InteractivePoseState,
+  refreshInteractivePoseMetrics,
+  solveInteractiveDrag,
+} from './biomechanics/interactiveIk';
+import {
   ALL_EXERCISES,
   DEFAULT_ANTHROPOMETRICS,
   DEFAULT_SETTINGS,
   analyzeExercise,
   analyzeExerciseDynamics,
+  gripWidthCmToPreset,
   presetToGripWidthCm,
   solveExerciseFrame,
 } from './biomechanics/kinematics';
@@ -15,6 +22,7 @@ import {
   Anthropometrics,
   ExerciseId,
   ExerciseSettings,
+  Point2D,
 } from './biomechanics/types';
 import { AnthropometryPanel } from './components/AnthropometryPanel';
 import { BiomechanicalAdvisor } from './components/BiomechanicalAdvisor';
@@ -44,6 +52,7 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(true);
   const [speed, setSpeed] = useState<number>(1);
   const [highlightedMuscleId, setHighlightedMuscleId] = useState<string | null>(null);
+  const [customPose, setCustomPose] = useState<InteractivePoseState | null>(null);
 
   // Smooth requestAnimationFrame loop for mannequin playback
   useEffect(() => {
@@ -74,14 +83,19 @@ export default function App() {
 
       if (e.code === 'Space') {
         e.preventDefault();
-        setIsPlaying((prev) => !prev);
+        setIsPlaying((prev) => {
+          if (!prev) setCustomPose(null);
+          return !prev;
+        });
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setIsPlaying(false);
+        setCustomPose(null);
         setProgress((prev) => Math.max(0, Number((prev - 0.05).toFixed(3))));
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         setIsPlaying(false);
+        setCustomPose(null);
         setProgress((prev) => Math.min(1, Number((prev + 0.05).toFixed(3))));
       }
     };
@@ -95,9 +109,22 @@ export default function App() {
     [exerciseId, anthro, settings]
   );
 
-  const liveFrame = useMemo(
-    () => solveExerciseFrame(exerciseId, anthro, settings, progress),
-    [exerciseId, anthro, settings, progress]
+  const liveFrame = useMemo(() => {
+    if (customPose) {
+      return refreshInteractivePoseMetrics(exerciseId, anthro, settings, customPose);
+    }
+    return solveExerciseFrame(exerciseId, anthro, settings, progress);
+  }, [exerciseId, anthro, settings, progress, customPose]);
+
+  const effectiveCustomPose = useMemo<InteractivePoseState | null>(
+    () =>
+      customPose
+        ? {
+            ...customPose,
+            frame: liveFrame,
+          }
+        : null,
+    [customPose, liveFrame]
   );
 
   const biomechanicalProfile = useMemo(
@@ -139,9 +166,90 @@ export default function App() {
   const handleSelectExercise = (nextExerciseId: ExerciseId) => {
     setExerciseId(nextExerciseId);
     setHighlightedMuscleId(null);
+    setCustomPose(null);
     setSettings((prev) =>
       prev.technicalFault !== 'none' ? { ...prev, technicalFault: 'none' } : prev
     );
+  };
+
+  const handleSettingsChangeFromPanel = (nextSettings: ExerciseSettings) => {
+    const structuralReset =
+      nextSettings.squatDepth !== settings.squatDepth ||
+      nextSettings.squatBarPos !== settings.squatBarPos ||
+      nextSettings.deadliftStyle !== settings.deadliftStyle ||
+      nextSettings.benchArch !== settings.benchArch ||
+      nextSettings.technicalFault !== settings.technicalFault ||
+      nextSettings.deadliftPlateRadiusCm !== settings.deadliftPlateRadiusCm;
+    if (structuralReset) {
+      setCustomPose(null);
+    }
+    setSettings(nextSettings);
+  };
+
+  const handleAnthroChange = (nextAnthro: Anthropometrics) => {
+    setCustomPose(null);
+    setAnthro(nextAnthro);
+  };
+
+  const handleInteractiveDrag = (
+    jointId: DraggableJointId,
+    targetSagCm: Point2D,
+    targetZCm?: number
+  ) => {
+    setIsPlaying(false);
+    setHighlightedMuscleId((prev) => (prev !== null ? null : prev));
+    setCustomPose((prev) =>
+      solveInteractiveDrag(
+        exerciseId,
+        anthro,
+        settings,
+        prev,
+        progress,
+        jointId,
+        targetSagCm,
+        targetZCm
+      )
+    );
+  };
+
+  const handleFrontalWidthDrag = (kind: 'grip' | 'stance', widthCm: number) => {
+    setSettings((prev) => {
+      const next = { ...prev };
+      if (kind === 'grip') {
+        if (exerciseId === 'squat') {
+          next.squatGripWidthCm = Math.round(Math.max(46, Math.min(92, widthCm)));
+        } else if (exerciseId === 'bench') {
+          const clamped = Math.round(Math.max(40, Math.min(82, widthCm)));
+          next.benchGripWidthCm = clamped;
+          next.benchGrip = gripWidthCmToPreset('bench', clamped, anthro) as ExerciseSettings['benchGrip'];
+        } else if (exerciseId === 'deadlift') {
+          next.deadliftGripWidthCm = Math.round(Math.max(36, Math.min(78, widthCm)));
+        } else if (exerciseId === 'ohp') {
+          const clamped = Math.round(Math.max(40, Math.min(76, widthCm)));
+          next.ohpGripWidthCm = clamped;
+          next.ohpGrip = gripWidthCmToPreset('ohp', clamped, anthro) as ExerciseSettings['ohpGrip'];
+        } else if (exerciseId === 'pullup') {
+          const clamped = Math.round(Math.max(34, Math.min(88, widthCm)));
+          next.pullupGripWidthCm = clamped;
+          next.pullupGrip = gripWidthCmToPreset('pullup', clamped, anthro) as ExerciseSettings['pullupGrip'];
+        }
+      } else {
+        if (exerciseId === 'squat') {
+          next.squatStanceWidthCm = Math.round(Math.max(24, Math.min(88, widthCm)));
+        } else if (exerciseId === 'deadlift') {
+          if (prev.deadliftStyle === 'sumo') {
+            next.sumoStanceWidthCm = Math.round(Math.max(68, Math.min(126, widthCm)));
+          } else {
+            next.deadliftStanceWidthCm = Math.round(Math.max(20, Math.min(54, widthCm)));
+          }
+        } else if (exerciseId === 'ohp') {
+          next.ohpStanceWidthCm = Math.round(Math.max(20, Math.min(62, widthCm)));
+        } else if (exerciseId === 'bench') {
+          next.benchStanceWidthCm = Math.round(Math.max(32, Math.min(84, widthCm)));
+        }
+      }
+      return next;
+    });
   };
 
   const handleApplyVariant = (
@@ -151,6 +259,7 @@ export default function App() {
   ) => {
     setExerciseId(nextExerciseId);
     setHighlightedMuscleId(null);
+    setCustomPose(null);
     setGhostIdByExercise((prev) =>
       prev[nextExerciseId] === 'clean-form' ? { ...prev, [nextExerciseId]: 'none' } : prev
     );
@@ -473,7 +582,7 @@ export default function App() {
                   exerciseName={analysis.name}
                   anthro={anthro}
                   settings={settings}
-                  onSettingsChange={setSettings}
+                  onSettingsChange={handleSettingsChangeFromPanel}
                   ghostOptions={ghostOptions}
                   activeGhostId={activeGhostId}
                   onSelectGhost={setActiveGhostForExercise}
@@ -481,8 +590,8 @@ export default function App() {
               ) : (
                 <AnthropometryPanel
                   value={anthro}
-                  onChange={setAnthro}
-                  onReset={() => setAnthro(DEFAULT_ANTHROPOMETRICS)}
+                  onChange={handleAnthroChange}
+                  onReset={() => handleAnthroChange(DEFAULT_ANTHROPOMETRICS)}
                 />
               )}
             </div>
@@ -499,15 +608,25 @@ export default function App() {
               progress={progress}
               onProgressChange={(p) => {
                 setIsPlaying(false);
+                setCustomPose(null);
                 setProgress(p);
               }}
               isPlaying={isPlaying}
-              onTogglePlay={() => setIsPlaying((prev) => !prev)}
+              onTogglePlay={() =>
+                setIsPlaying((prev) => {
+                  if (!prev) setCustomPose(null);
+                  return !prev;
+                })
+              }
               speed={speed}
               onSpeedChange={setSpeed}
               muscles={liveMuscles}
               highlightedMuscleId={highlightedMuscleId}
               onHighlightMuscle={setHighlightedMuscleId}
+              customPose={effectiveCustomPose}
+              onJointDrag={handleInteractiveDrag}
+              onFrontalWidthDrag={handleFrontalWidthDrag}
+              onResetCustomPose={() => setCustomPose(null)}
             />
 
             <MuscleActivationPanel
@@ -536,6 +655,7 @@ export default function App() {
           progress={progress}
           onProgressChange={(p) => {
             setIsPlaying(false);
+            setCustomPose(null);
             setProgress(p);
           }}
         />
