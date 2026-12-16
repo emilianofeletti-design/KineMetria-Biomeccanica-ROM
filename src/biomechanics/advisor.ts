@@ -273,56 +273,160 @@ export function buildBiomechanicalProfile(
     },
   };
 
-  // --- 4. UPPER BODY VERTICAL (OHP & PULL-UP) RECOMMENDATION ---
+  // --- 4. MILITARY PRESS (OHP) RECOMMENDATION: SHOULDER & THORACIC SPINE ---
   const ohpAnalysis = analyzeExercise('ohp', anthro, settings);
-  const pullupAnalysis = analyzeExercise('pullup', anthro, settings);
   const longForearmRatio = anthro.forearmCm / anthro.upperArmCm; // Avg ~0.81
+  const spineMob = settings.spineMobilityDeg ?? 45;
+  const shoulderMob = settings.shoulderMobilityDeg ?? 180;
+  const limitedOverhead = shoulderMob < 168 || spineMob < 34;
 
-  const verticalRec: ExerciseRecommendation = {
-    id: 'rec-vertical',
+  const ohpRec: ExerciseRecommendation = {
+    id: 'rec-ohp',
+    exerciseId: 'ohp',
+    category: 'Military Press · Colonna & Spalla Overhead',
+    recommendedTitle: limitedOverhead
+      ? 'Estensione Toracica + Presa Media Controllata'
+      : longForearmRatio > 0.84
+      ? 'Presa Leggermente Larga per Avambracci Verticali'
+      : 'Presa Larghezza Spalle · Chiusura Overhead Netta',
+    alternativeTitle: `ROM OHP ${ohpAnalysis.totalRomCm.toFixed(1)} cm · Mobilità Colonna ${spineMob}°`,
+    rationale: limitedOverhead
+      ? `Con mobilità overhead (${shoulderMob}°) o toraco-lombare (${spineMob}°) ridotta, il rachide tende a compensare in iperestensione lombare durante la chiusura. Potenziare l'estensione toracica e mantenere il core in bracing stabilizza la traiettoria verticale.`
+      : `Arti superiori e colonna (${spineMob}°) consentono un allineamento pulito sopra il baricentro (ROM ${ohpAnalysis.totalRomCm.toFixed(
+          1
+        )} cm) con stress minimo sul tratto lombare.`,
+    metricsComparison: [
+      {
+        label: 'ROM Verticale OHP',
+        primaryValue: `${ohpAnalysis.totalRomCm.toFixed(1)} cm`,
+        secondaryValue: `Avambr./Omero ${longForearmRatio.toFixed(2)}`,
+      },
+      {
+        label: 'Mobilità Colonna / Spalla',
+        primaryValue: `Colonna ${spineMob}°`,
+        secondaryValue: `Spalla ${shoulderMob}°`,
+      },
+    ],
+    practicalTips: [
+      longForearmRatio > 0.84
+        ? 'Con avambracci lunghi, allarga leggermente la presa oltre le spalle per mantenere il polso impilato sopra il gomito.'
+        : 'Tieni la presa appena fuori dalle spalle con i gomiti leggermente avanti rispetto al bilanciere in partenza.',
+      'Mantieni glutei e addome contratti in chiusura per estendere il tratto toracico senza iperestendere la zona lombare.',
+    ],
+    applySettings: {
+      ohpGrip: longForearmRatio > 0.84 ? 'wide' : 'medium',
+    },
+  };
+
+  // --- 5. PULL-UP RECOMMENDATION: GRIP & SCAPULAR CONTROL ---
+  const pullupAnalysis = analyzeExercise('pullup', anthro, settings);
+  const pullupRec: ExerciseRecommendation = {
+    id: 'rec-pullup',
     exerciseId: 'pullup',
-    category: 'Trazioni & Spinta Verticale · Gestione Leve',
+    category: 'Trazioni alla Sbarra · Presa & Scapole',
     recommendedTitle:
       apeIndex >= 1.02
-        ? 'Presa Media-Larga nelle Trazioni · Focus Scapole'
-        : 'Presa Larghezza Spalle · Piena Estensione Omerale',
-    alternativeTitle: `ROM Trazioni ${pullupAnalysis.totalRomCm.toFixed(1)} cm · OHP ${ohpAnalysis.totalRomCm.toFixed(1)} cm`,
+        ? 'Presa Media-Larga · Focus Depressione Scapolare'
+        : 'Presa Larghezza Spalle · Piena Escursione',
+    alternativeTitle: `ROM Trazioni ${pullupAnalysis.totalRomCm.toFixed(1)} cm · Indice Ape ${apeIndex.toFixed(2)}`,
     rationale:
       apeIndex >= 1.02
         ? `Il tuo Indice Ape positivo (${apeIndex.toFixed(
             2
-          )}) aumenta il ROM verticale su Trazioni (${pullupAnalysis.totalRomCm.toFixed(
+          )}) allunga il ROM verticale delle trazioni (${pullupAnalysis.totalRomCm.toFixed(
             1
-          )} cm) e Military Press (${ohpAnalysis.totalRomCm.toFixed(
-            1
-          )} cm): una presa leggermente più ampia nelle trazioni e il gomito sempre sotto il bilanciere nell'OHP ottimizzano la linea di spinta.`
+          )} cm): una presa leggermente più ampia accorcia il braccio verticale e concentra il lavoro sul gran dorsale.`
         : `Arti superiori proporzionati (Indice Ape ${apeIndex.toFixed(
             2
-          )}): eccellenti leve sia in Military Press (${ohpAnalysis.totalRomCm.toFixed(
+          )}) offrono ottime leve con presa media (ROM ${pullupAnalysis.totalRomCm.toFixed(
             1
-          )} cm) che nelle Trazioni (${pullupAnalysis.totalRomCm.toFixed(
-            1
-          )} cm), con chiusura rapida sopra la testa e al mento.`,
+          )} cm), garantendo una linea di trazione verticale molto efficiente.`,
     metricsComparison: [
       {
-        label: 'ROM Verticali',
-        primaryValue: `Trazioni ${pullupAnalysis.totalRomCm.toFixed(1)} cm`,
-        secondaryValue: `OHP ${ohpAnalysis.totalRomCm.toFixed(1)} cm`,
+        label: 'ROM Trazioni',
+        primaryValue: `${pullupAnalysis.totalRomCm.toFixed(1)} cm`,
+        secondaryValue: `Indice Ape ${apeIndex.toFixed(2)}`,
       },
       {
-        label: 'Avambraccio / Omero',
-        primaryValue: longForearmRatio.toFixed(2),
-        secondaryValue: longForearmRatio > 0.84 ? 'Avambraccio lungo' : 'Proporzione standard',
+        label: 'Presa Consigliata',
+        primaryValue: apeIndex >= 1.02 ? 'Larga' : 'Media',
+        secondaryValue: `Apertura ${Math.round(anthro.shoulderWidthCm * (apeIndex >= 1.02 ? 1.55 : 1.18))} cm`,
       },
     ],
     practicalTips: [
-      'Nelle trazioni avvia sempre il movimento deprimendo le scapole e portando i gomiti verso i fianchi, evitando di chiudere solo di bicipite.',
-      longForearmRatio > 0.84
-        ? 'In Military Press con avambracci lunghi, usa una presa leggermente più ampia delle spalle per mantenere l\'avambraccio perfettamente verticale.'
-        : 'In Military Press tieni la presa appena fuori dalle spalle con i gomiti leggermente avanti rispetto alla sbarra in partenza.',
+      'Avvia sempre la salita deprimendo le scapole e portando i gomiti verso i fianchi, evitando di chiudere solo di bicipite.',
+      'Mantieni un leggero assetto hollow-body con bacino neutro per evitare oscillazioni e iperestensione lombare.',
     ],
     applySettings: {
       pullupGrip: apeIndex >= 1.02 ? 'wide' : 'shoulder',
+    },
+  };
+
+  // --- 6. CRUNCH RECOMMENDATION: SPINAL FLEXION & ARM LEVER ---
+  const crunchChestAnalysis = analyzeExercise('crunch', anthro, {
+    ...settings,
+    crunchArmPos: 'chest',
+  });
+  const crunchOverheadAnalysis = analyzeExercise('crunch', anthro, {
+    ...settings,
+    crunchArmPos: 'overhead',
+  });
+  const crunchChestPeak = solveExerciseFrame(
+    'crunch',
+    anthro,
+    { ...settings, crunchArmPos: 'chest' },
+    0.5
+  );
+  const crunchOverheadPeak = solveExerciseFrame(
+    'crunch',
+    anthro,
+    { ...settings, crunchArmPos: 'overhead' },
+    0.5
+  );
+  const chestSpineNm = crunchChestPeak.torques.find((t) => t.id === 'spine')?.torqueNm ?? 0;
+  const overSpineNm = crunchOverheadPeak.torques.find((t) => t.id === 'spine')?.torqueNm ?? 0;
+  const longTorso = anthro.torsoCm >= 54;
+  const stiffSpine = spineMob < 36;
+
+  const crunchRec: ExerciseRecommendation = {
+    id: 'rec-crunch',
+    exerciseId: 'crunch',
+    category: 'Crunch · Mobilità Spinale & Leva Core',
+    recommendedTitle: stiffSpine
+      ? 'Crunch Braccia al Petto · Focus Articolazione Toracica'
+      : longTorso
+      ? 'Crunch Mani alla Nuca · Controllo Flessione Segmentale'
+      : 'Crunch Braccia Sopra Testa · Massima Leva Addominale',
+    alternativeTitle: `Flessione Colonna ${(crunchChestPeak.spineFlexionDeg ?? 0).toFixed(0)}° · Coppia T12/L1 ${chestSpineNm.toFixed(0)}–${overSpineNm.toFixed(0)} N·m`,
+    rationale: stiffSpine
+      ? `Con mobilità spinale attuale di ${spineMob}°, la flessione toraco-lombare si ferma a ${(
+          crunchChestPeak.spineFlexionDeg ?? 0
+        ).toFixed(
+          0
+        )}°. Iniziare con braccia al petto riduce la coppia di partenza (${chestSpineNm.toFixed(
+          0
+        )} N·m) e previene compensi di ileopsoas o trazione cervicale.`
+      : `Con busto di ${anthro.torsoCm} cm e buona mobilità della colonna (${spineMob}°), spostare le braccia da petto a sopra la testa aumenta la coppia sul retto addominale da ${chestSpineNm.toFixed(
+          0
+        )} a ${overSpineNm.toFixed(0)} N·m senza aggiungere zavorra esterna.`,
+    metricsComparison: [
+      {
+        label: 'Coppia T12/L1 (Picco)',
+        primaryValue: `Petto ${chestSpineNm.toFixed(0)} N·m`,
+        secondaryValue: `Sopra Testa ${overSpineNm.toFixed(0)} N·m`,
+      },
+      {
+        label: 'ROM Curl Spalle',
+        primaryValue: `Petto ${crunchChestAnalysis.totalRomCm.toFixed(1)} cm`,
+        secondaryValue: `Sopra Testa ${crunchOverheadAnalysis.totalRomCm.toFixed(1)} cm`,
+      },
+    ],
+    practicalTips: [
+      'Arrotola gradualmente una vertebra alla volta staccando solo le scapole dal tappetino, mantenendo la zona lombare aderente al suolo.',
+      'Evita di tirare la nuca con le mani o sollevare il busto rigido di anca: avvicina le coste inferiori al bacino espirando.',
+    ],
+    applySettings: {
+      crunchArmPos: stiffSpine ? 'chest' : longTorso ? 'head' : 'overhead',
     },
   };
 
@@ -340,6 +444,6 @@ export function buildBiomechanicalProfile(
       squatHipMomentArmCm,
       squatKneeMomentArmCm,
     },
-    recommendations: [squatRec, deadliftRec, benchRec, verticalRec],
+    recommendations: [squatRec, deadliftRec, benchRec, ohpRec, pullupRec, crunchRec],
   };
 }

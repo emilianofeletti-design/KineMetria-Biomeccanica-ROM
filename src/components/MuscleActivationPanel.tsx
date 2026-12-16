@@ -1,6 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import { Flame } from 'lucide-react';
-import { MuscleInfo, MuscleVisualRole } from '../biomechanics/muscles';
+import {
+  MUSCLE_ROLE_PALETTE,
+  MuscleInfo,
+  MuscleVisualRole,
+} from '../biomechanics/muscles';
+import { ExpandableCard } from './ExpandableCard';
 
 type MuscleFilter = 'all' | MuscleVisualRole;
 
@@ -10,6 +15,8 @@ interface MuscleActivationPanelProps {
   phaseLabel: string;
   highlightedMuscleId: string | null;
   onHighlightMuscle: (id: string | null) => void;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
 }
 
 const ROLE_SCALES: Array<{
@@ -20,40 +27,45 @@ const ROLE_SCALES: Array<{
 }> = [
   {
     id: 'prime',
-    label: 'Protagonisti',
-    gradient: 'linear-gradient(90deg, #D63A3A 0%, #FF1438 100%)',
-    textTone: 'text-red-700',
+    label: MUSCLE_ROLE_PALETTE.prime.label,
+    gradient: MUSCLE_ROLE_PALETTE.prime.gradientCss,
+    textTone: 'text-red-800',
   },
   {
     id: 'synergist',
-    label: 'Sinergici',
-    gradient: 'linear-gradient(90deg, #D9941C 0%, #EA580C 100%)',
-    textTone: 'text-amber-700',
+    label: MUSCLE_ROLE_PALETTE.synergist.label,
+    gradient: MUSCLE_ROLE_PALETTE.synergist.gradientCss,
+    textTone: 'text-amber-800',
   },
   {
     id: 'stabilizer',
-    label: 'Stabilizzatori',
-    gradient: 'linear-gradient(90deg, #148898 0%, #0EA5E9 100%)',
-    textTone: 'text-sky-700',
+    label: MUSCLE_ROLE_PALETTE.stabilizer.label,
+    gradient: MUSCLE_ROLE_PALETTE.stabilizer.gradientCss,
+    textTone: 'text-sky-800',
   },
   {
     id: 'inactive',
-    label: 'Inattivi (<18%)',
-    gradient: 'linear-gradient(90deg, #766C6A 0%, #8C807D 100%)',
+    label: MUSCLE_ROLE_PALETTE.inactive.label,
+    gradient: MUSCLE_ROLE_PALETTE.inactive.gradientCss,
     textTone: 'text-stone-600',
   },
 ];
 
-export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
+export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React.memo(({
   muscles,
   exerciseName,
   phaseLabel,
   highlightedMuscleId,
   onHighlightMuscle,
+  expanded: controlledExpanded,
+  onToggleExpand,
 }) => {
   const [filter, setFilter] = useState<MuscleFilter>('all');
+  const [internalExpanded, setInternalExpanded] = useState(true);
+  const expanded = controlledExpanded ?? internalExpanded;
+  const handleToggle = onToggleExpand ?? (() => setInternalExpanded((v) => !v));
 
-  const { counts, visibleMuscles } = useMemo(() => {
+  const { counts, visibleMuscles, topSummary } = useMemo(() => {
     const sorted = [...muscles].sort((a, b) => b.activation - a.activation);
     const countMap: Record<MuscleVisualRole, number> = {
       prime: 0,
@@ -65,54 +77,35 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
       countMap[m.visualRole] += 1;
     }
     const list = filter === 'all' ? sorted : sorted.filter((m) => m.visualRole === filter);
+    const topStr = sorted
+      .slice(0, 3)
+      .map((m) => `${m.name} ${m.intensityPercent}%`)
+      .join(' · ');
     return {
       counts: countMap,
       visibleMuscles: list,
+      topSummary: topStr,
     };
   }, [muscles, filter]);
 
   const filterTabs: Array<{ id: MuscleFilter; label: string; count: number; dotColor?: string }> = [
     { id: 'all', label: 'Tutti', count: muscles.length },
-    { id: 'prime', label: 'Protagonisti', count: counts.prime, dotColor: '#DC2626' },
-    { id: 'synergist', label: 'Sinergici', count: counts.synergist, dotColor: '#F57612' },
-    { id: 'stabilizer', label: 'Stabilizzatori', count: counts.stabilizer, dotColor: '#0284C7' },
-    { id: 'inactive', label: 'Inattivi', count: counts.inactive, dotColor: '#78716C' },
+    { id: 'prime', label: 'Protagonisti', count: counts.prime, dotColor: MUSCLE_ROLE_PALETTE.prime.dotHex },
+    { id: 'synergist', label: 'Sinergici', count: counts.synergist, dotColor: MUSCLE_ROLE_PALETTE.synergist.dotHex },
+    { id: 'stabilizer', label: 'Stabilizzatori', count: counts.stabilizer, dotColor: MUSCLE_ROLE_PALETTE.stabilizer.dotHex },
+    { id: 'inactive', label: 'Inattivi', count: counts.inactive, dotColor: MUSCLE_ROLE_PALETTE.inactive.dotHex },
   ];
 
   return (
-    <section
-      aria-label="Attivazione Muscolare Live"
-      className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4"
+    <ExpandableCard
+      id="attivazione-muscolare"
+      icon={<Flame className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />}
+      title={`Attivazione Muscolare Live · ${exerciseName}`}
+      subtitle={`${phaseLabel} · Intensità calcolata sul braccio di leva istantaneo: più chiaro = basso sforzo, più scuro = picco di coppia.`}
+      summary={topSummary}
+      expanded={expanded}
+      onToggle={handleToggle}
     >
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-1.5 text-xs text-slate-500">
-            <Flame className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
-            <span className="font-semibold text-slate-900">Attivazione Muscolare Live</span>
-            <span aria-hidden="true">·</span>
-            <span>{exerciseName}</span>
-          </div>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {phaseLabel} · Colore e illuminazione 3D indicano il ruolo biomeccanico; seleziona un muscolo per isolarlo.
-          </p>
-        </div>
-
-        {/* 4-Scale Role Color & Illumination Legend */}
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] shrink-0">
-          {ROLE_SCALES.map((scale) => (
-            <div key={scale.id} className="flex items-center gap-1.5">
-              <span
-                className="inline-block w-5 h-2 rounded-full shrink-0"
-                style={{ background: scale.gradient }}
-                aria-hidden="true"
-              />
-              <span className={`font-medium ${scale.textTone}`}>{scale.label}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* Role Filter Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
         <div
           role="tablist"
@@ -154,15 +147,27 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
           })}
         </div>
 
-        {highlightedMuscleId && (
-          <button
-            type="button"
-            onClick={() => onHighlightMuscle(null)}
-            className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap hover:underline underline-offset-2"
-          >
-            Mostra tutti in 3D
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px]">
+          {ROLE_SCALES.map((scale) => (
+            <div key={scale.id} className="flex items-center gap-1.5">
+              <span
+                className="inline-block w-4 h-1.5 rounded-full shrink-0"
+                style={{ background: scale.gradient }}
+                aria-hidden="true"
+              />
+              <span className={`font-medium ${scale.textTone}`}>{scale.label}</span>
+            </div>
+          ))}
+          {highlightedMuscleId && (
+            <button
+              type="button"
+              onClick={() => onHighlightMuscle(null)}
+              className="text-xs font-medium text-blue-600 hover:text-blue-700 whitespace-nowrap hover:underline underline-offset-2 ml-1"
+            >
+              Mostra tutti in 3D
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Clean Interactive Muscle Grid (zero-pill metadata, role color-coded bars) */}
@@ -215,7 +220,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
                   </div>
                   <span
                     className="text-sm font-mono font-bold tabular-nums shrink-0"
-                    style={{ color: m.color }}
+                    style={{ color: m.visualRole === 'inactive' ? '#78716C' : m.strokeColor }}
                   >
                     {m.intensityPercent}%
                   </span>
@@ -235,6 +240,6 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = ({
           })}
         </div>
       )}
-    </section>
+    </ExpandableCard>
   );
-};
+});

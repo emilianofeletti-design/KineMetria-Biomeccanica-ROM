@@ -22,6 +22,8 @@ export interface Pose3D {
   frame: KinematicFrame;
   com: Vec3;
   lumbarCurveOffsetM: number;
+  thoracicCurveOffsetM: number;
+  spineFlexionDeg: number;
   footAngleDeg: number;
   barRollRad: number;
   pelvisCenter: Vec3;
@@ -68,12 +70,14 @@ function clampDistToAnnulus(origin: Point2D, target: Point2D, minR: number, maxR
 function solveAsymmetricSideArm(
   exerciseId: ExerciseId,
   anthro: Anthropometrics,
+  settings: ExerciseSettings,
   depthFactor: number,
   shSag: Point2D,
   shZ: number,
   wrSag: Point2D,
   wrZ: number,
-  targetElbowZ: number
+  targetElbowZ: number,
+  elbowSag: Point2D
 ): { shoulder: Vec3; elbow: Vec3; wrist: Vec3 } {
   const L1 = anthro.upperArmCm;
   const L2 = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
@@ -108,7 +112,7 @@ function solveAsymmetricSideArm(
     wz = sz + dz * scale;
   }
 
-  const poleX =
+  let poleX =
     exerciseId === 'squat'
       ? -0.55
       : exerciseId === 'deadlift'
@@ -118,12 +122,35 @@ function solveAsymmetricSideArm(
       : exerciseId === 'pullup'
       ? 0.35
       : 0.55 - 0.33 * depthFactor;
-  const poleY =
+  let poleY =
     exerciseId === 'deadlift'
       ? -0.1
       : exerciseId === 'ohp'
       ? -0.9 + 0.55 * depthFactor
       : -0.95;
+
+  if (exerciseId === 'crunch') {
+    // Anchor 3D elbow pole directly to the torso-aligned sagittal elbow so it rotates with the spine
+    // and can never pass through collinearity with the shoulder->wrist axis near peak curl.
+    const midSagX = (shSag.x + wrSag.x) * 0.5;
+    const midSagY = (shSag.y + wrSag.y) * 0.5;
+    const px = elbowSag.x - midSagX;
+    const py = elbowSag.y - midSagY;
+    const pLen = Math.hypot(px, py);
+    if (pLen > 1e-2) {
+      poleX = px / pLen;
+      poleY = py / pLen;
+    } else if (settings.crunchArmPos === 'head') {
+      poleX = -0.18;
+      poleY = 0.35;
+    } else if (settings.crunchArmPos === 'overhead') {
+      poleX = -0.22;
+      poleY = 0.52;
+    } else {
+      poleX = -0.7;
+      poleY = -0.7;
+    }
+  }
 
   const solved = solveArm3DWithTargetZ(
     sx,
@@ -175,10 +202,10 @@ export function solvePose3D(
   const cosF = Math.cos(footRad);
   const sinF = Math.sin(footRad);
 
-  const isBench = exerciseId === 'bench';
+  const isSupine = exerciseId === 'bench' || exerciseId === 'crunch';
   const heelDx = heelPt.x - anklePt.x;
   const toeDx = toePt.x - anklePt.x;
-  const dirSign = isBench ? -1 : 1;
+  const dirSign = isSupine ? -1 : 1;
 
   const leftAnkleZ = frontal.ankles[0].x;
   const rightAnkleZ = frontal.ankles[1].x;
@@ -257,7 +284,7 @@ export function solvePose3D(
       const minR = Math.abs(effFem - effTib) + 0.15;
       const maxR = effFem + effTib - 0.06;
 
-      if (isBench) {
+      if (isSupine) {
         const aSag = clampDistToAnnulus(hipPt, { x: anklePt.x, y: aY }, minR, maxR);
         const kSag = solveTwoLinkIK(hipPt, aSag, effFem, effTib, -1);
         return {
@@ -283,31 +310,29 @@ export function solvePose3D(
     ankles = { left: leftLeg.ankle, right: rightLeg.ankle };
   }
 
-  const hasArmAsym =
-    Math.abs(barRollDeg) > 0.05 ||
-    Math.abs(neckZCm) > 0.05 ||
-    Math.abs(frontal.elbows[0].x + frontal.elbows[1].x) > 0.05 ||
-    Math.abs(frontal.elbows[0].y - frontal.elbows[1].y) > 0.05;
-
   const armL = solveAsymmetricSideArm(
     exerciseId,
     anthro,
+    settings,
     depthFactor,
     shoulderPt,
     frontal.shoulders[0].x,
     { x: frame.joints.wrist.x, y: frontal.wrists[0].y },
     frontal.wrists[0].x,
-    frontal.elbows[0].x
+    frontal.elbows[0].x,
+    frame.joints.elbow
   );
   const armR = solveAsymmetricSideArm(
     exerciseId,
     anthro,
+    settings,
     depthFactor,
     shoulderPt,
     frontal.shoulders[1].x,
     { x: frame.joints.wrist.x, y: frontal.wrists[1].y },
     frontal.wrists[1].x,
-    frontal.elbows[1].x
+    frontal.elbows[1].x,
+    frame.joints.elbow
   );
   const shoulders: BilateralPair = { left: armL.shoulder, right: armR.shoulder };
   const elbows: BilateralPair = { left: armL.elbow, right: armR.elbow };
@@ -344,7 +369,7 @@ export function solvePose3D(
   };
 
   const barCenter: Vec3 =
-    exerciseId === 'pullup'
+    exerciseId === 'pullup' || exerciseId === 'crunch'
       ? { x: frame.joints.wrist.x * CM_TO_M, y: frame.joints.wrist.y * CM_TO_M, z: 0 }
       : {
           x: frame.barPosition.x * CM_TO_M,
@@ -364,8 +389,10 @@ export function solvePose3D(
     frame,
     com,
     lumbarCurveOffsetM: (frame.lumbarCurveOffsetCm ?? 0) * CM_TO_M,
+    thoracicCurveOffsetM: (frame.thoracicCurveOffsetCm ?? (frame.lumbarCurveOffsetCm ?? 0) * 0.72) * CM_TO_M,
+    spineFlexionDeg: frame.spineFlexionDeg ?? frame.metrics.spineFlexionDeg ?? 0,
     footAngleDeg,
-    barRollRad: exerciseId === 'pullup' ? 0 : barRollDeg * DEG_TO_RAD,
+    barRollRad: exerciseId === 'pullup' || exerciseId === 'crunch' ? 0 : barRollDeg * DEG_TO_RAD,
     pelvisCenter,
     thoraxCenter,
     neckBase,

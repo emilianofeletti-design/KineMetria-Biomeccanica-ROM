@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, Layers, RotateCcw, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, ChevronDown, Layers, RotateCcw, ShieldCheck } from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
   EXERCISE_FAULTS,
@@ -10,6 +10,7 @@ import {
   Anthropometrics,
   BenchArch,
   BenchGrip,
+  CrunchArmPosition,
   DeadliftStyle,
   ExerciseId,
   ExerciseSettings,
@@ -129,6 +130,32 @@ export function getGhostOptions(
         },
       ];
     }
+    case 'crunch':
+      return [
+        ...faultBase,
+        {
+          id: 'arm-lever',
+          label:
+            settings.crunchArmPos === 'overhead' ? 'Braccia Petto' : 'Braccia Sopra Testa',
+          patch: {
+            crunchArmPos: settings.crunchArmPos === 'overhead' ? 'chest' : 'overhead',
+          },
+        },
+        {
+          id: 'spine-mob',
+          label: (settings.spineMobilityDeg ?? 45) >= 52 ? 'Colonna 30°' : 'Colonna 60°',
+          patch: {
+            spineMobilityDeg: (settings.spineMobilityDeg ?? 45) >= 52 ? 30 : 60,
+          },
+        },
+        {
+          id: 'weighted',
+          label: (settings.crunchAddedKg ?? 0) >= 5 ? 'Corpo Libero' : 'Disco +10 kg',
+          patch: {
+            crunchAddedKg: (settings.crunchAddedKg ?? 0) >= 5 ? 0 : 10,
+          },
+        },
+      ];
   }
 }
 
@@ -191,6 +218,49 @@ const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   );
 };
 
+interface SetupAccordionProps {
+  title: React.ReactNode;
+  summary: string;
+  expanded: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}
+
+const SetupAccordion: React.FC<SetupAccordionProps> = ({
+  title,
+  summary,
+  expanded,
+  onToggle,
+  children,
+}) => (
+  <div className="pt-3 border-t border-slate-100">
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={expanded}
+      className="w-full flex items-center justify-between gap-2 py-1 text-left group rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+    >
+      <span className="text-xs font-semibold text-slate-800 group-hover:text-blue-700 transition-colors flex items-center gap-1.5 min-w-0">
+        {title}
+      </span>
+      <span className="inline-flex items-center gap-1.5 shrink-0">
+        {!expanded && (
+          <span className="text-[11px] font-mono tabular-nums text-slate-500 max-w-[135px] truncate">
+            {summary}
+          </span>
+        )}
+        <ChevronDown
+          className={`w-3.5 h-3.5 text-slate-400 group-hover:text-slate-700 transition-transform duration-150 ${
+            expanded ? 'rotate-180' : 'rotate-0'
+          }`}
+          aria-hidden="true"
+        />
+      </span>
+    </button>
+    {expanded && <div className="flex flex-col gap-3.5 mt-3">{children}</div>}
+  </div>
+);
+
 interface ExerciseSetupPanelProps {
   exerciseId: ExerciseId;
   exerciseName: string;
@@ -202,7 +272,9 @@ interface ExerciseSetupPanelProps {
   onSelectGhost: (ghostId: string) => void;
 }
 
-export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
+type SetupGroupId = 'variant' | 'geometry' | 'mobility' | 'fault' | 'ghost';
+
+export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = React.memo(({
   exerciseId,
   exerciseName,
   anthro,
@@ -212,7 +284,20 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
   activeGhostId,
   onSelectGhost,
 }) => {
+  const [openGroups, setOpenGroups] = useState<Record<SetupGroupId, boolean>>({
+    variant: true,
+    geometry: true,
+    mobility: false,
+    fault: true,
+    ghost: false,
+  });
+
+  const toggleGroup = (id: SetupGroupId) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
   const hasFeet = exerciseId !== 'pullup';
+  const hasGrip = exerciseId !== 'crunch';
 
   const stanceCfg =
     exerciseId === 'squat'
@@ -242,6 +327,13 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
           min: 20,
           max: 62,
           onChange: (v: number) => onSettingsChange({ ...settings, ohpStanceWidthCm: v }),
+        }
+      : exerciseId === 'crunch'
+      ? {
+          value: settings.crunchStanceWidthCm ?? 32,
+          min: 20,
+          max: 56,
+          onChange: (v: number) => onSettingsChange({ ...settings, crunchStanceWidthCm: v }),
         }
       : {
           value: settings.benchStanceWidthCm,
@@ -325,8 +417,48 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
     });
   };
 
+  const variantSummary =
+    exerciseId === 'squat'
+      ? `${settings.squatDepth === 'half' ? 'Mezzo' : settings.squatDepth === 'deep' ? 'Profondo' : 'Parallelo'} · ${
+          settings.squatBarPos === 'high' ? 'High-Bar' : 'Low-Bar'
+        }`
+      : exerciseId === 'bench'
+      ? `${settings.benchGrip === 'wide' ? 'Larga' : settings.benchGrip === 'narrow' ? 'Stretta' : 'Media'} · Arco ${
+          settings.benchArch === 'high' ? 'Alto' : settings.benchArch === 'flat' ? 'Basso' : 'Medio'
+        }`
+      : exerciseId === 'deadlift'
+      ? `${settings.deadliftStyle === 'sumo' ? 'Sumo' : 'Regular'} · ${settings.deadliftPlateRadiusCm} cm`
+      : exerciseId === 'ohp'
+      ? `Presa ${settings.ohpGrip === 'wide' ? 'Larga' : settings.ohpGrip === 'narrow' ? 'Stretta' : 'Spalle'}`
+      : exerciseId === 'pullup'
+      ? `Presa ${settings.pullupGrip === 'wide' ? 'Larga' : settings.pullupGrip === 'narrow' ? 'Stretta' : 'Media'}`
+      : `Braccia ${
+          settings.crunchArmPos === 'head'
+            ? 'Nuca'
+            : settings.crunchArmPos === 'overhead'
+            ? 'Sopra Testa'
+            : 'Petto'
+        }`;
+
+  const geometrySummary =
+    exerciseId === 'pullup'
+      ? `+${settings.pullupAddedKg} kg · ${gripCfg.value} cm`
+      : exerciseId === 'crunch'
+      ? `${(settings.crunchAddedKg ?? 0) > 0 ? `+${settings.crunchAddedKg} kg` : 'Libero'} · ${stanceCfg.value} cm`
+      : `${settings.barbellLoadKg} kg · ${gripCfg.value} cm`;
+
+  const mobilitySummary =
+    exerciseId === 'squat'
+      ? `Cav. ${settings.ankleMobilityDeg}° · Col. ${settings.spineMobilityDeg ?? 45}°`
+      : `Colonna ${settings.spineMobilityDeg ?? 45}°`;
+
+  const activeFaultObj = faultOptions.find((f) => f.id === settings.technicalFault);
+  const faultSummary = activeFaultObj ? activeFaultObj.shortLabel : 'Corretta';
+  const activeGhostObj = ghostOptions.find((g) => g.id === activeGhostId);
+  const ghostSummary = activeGhostObj ? `vs ${activeGhostObj.label}` : 'Disattivo';
+
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-3.5">
       {/* Header */}
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -349,8 +481,12 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
       </div>
 
       {/* Group 1: Exercise-Specific Technique & Equipment */}
-      <div className="flex flex-col gap-3.5 pt-3 border-t border-slate-100">
-        <div className="text-xs font-semibold text-slate-800">Variante & Attrezzatura</div>
+      <SetupAccordion
+        title="Variante & Attrezzatura"
+        summary={variantSummary}
+        expanded={openGroups.variant}
+        onToggle={() => toggleGroup('variant')}
+      >
 
         {exerciseId === 'squat' && (
           <>
@@ -613,11 +749,42 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             </div>
           </div>
         )}
-      </div>
+        {exerciseId === 'crunch' && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-slate-500">Posizione Braccia (Leva Toracica)</span>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+              {(
+                [
+                  { id: 'chest', label: 'Petto' },
+                  { id: 'head', label: 'Nuca' },
+                  { id: 'overhead', label: 'Sopra Testa' },
+                ] as { id: CrunchArmPosition; label: string }[]
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onSettingsChange({ ...settings, crunchArmPos: opt.id })}
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    (settings.crunchArmPos ?? 'chest') === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </SetupAccordion>
 
       {/* Group 2: Full-Width Precision Geometry & Load Sliders */}
-      <div className="flex flex-col gap-4 pt-3.5 border-t border-slate-100">
-        <div className="text-xs font-semibold text-slate-800">Geometria & Carico</div>
+      <SetupAccordion
+        title="Geometria & Carico"
+        summary={geometrySummary}
+        expanded={openGroups.geometry}
+        onToggle={() => toggleGroup('geometry')}
+      >
 
         {exerciseId === 'pullup' ? (
           <PrecisionSlider
@@ -631,6 +798,21 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             minCaption="Corpo libero"
             maxCaption="+60 kg"
             onChange={(v) => onSettingsChange({ ...settings, pullupAddedKg: v })}
+          />
+        ) : exerciseId === 'crunch' ? (
+          <PrecisionSlider
+            id="crunch-load"
+            label="Sovraccarico (Disco)"
+            valueLabel={
+              (settings.crunchAddedKg ?? 0) > 0 ? `+${settings.crunchAddedKg} kg` : 'Corpo libero'
+            }
+            min={0}
+            max={25}
+            step={2.5}
+            value={settings.crunchAddedKg ?? 0}
+            minCaption="Corpo libero"
+            maxCaption="+25 kg"
+            onChange={(v) => onSettingsChange({ ...settings, crunchAddedKg: v })}
           />
         ) : (
           <PrecisionSlider
@@ -647,18 +829,20 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
           />
         )}
 
-        <PrecisionSlider
-          id="grip-width-slider"
-          label={gripCfg.label}
-          valueLabel={`${gripCfg.value} cm`}
-          min={gripCfg.min}
-          max={gripCfg.max}
-          step={2}
-          value={gripCfg.value}
-          minCaption={`${gripCfg.min} cm`}
-          maxCaption={`${gripCfg.max} cm`}
-          onChange={gripCfg.onChange}
-        />
+        {hasGrip && (
+          <PrecisionSlider
+            id="grip-width-slider"
+            label={gripCfg.label}
+            valueLabel={`${gripCfg.value} cm`}
+            min={gripCfg.min}
+            max={gripCfg.max}
+            step={2}
+            value={gripCfg.value}
+            minCaption={`${gripCfg.min} cm`}
+            maxCaption={`${gripCfg.max} cm`}
+            onChange={gripCfg.onChange}
+          />
+        )}
 
         {hasFeet && (
           <PrecisionSlider
@@ -690,11 +874,15 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             onChange={(v) => onSettingsChange({ ...settings, footAngleDeg: v })}
           />
         )}
-      </div>
+      </SetupAccordion>
 
       {/* Group 2B: Real Joint Mobility Limits & L/R Bilateral Asymmetries */}
-      <div className="flex flex-col gap-4 pt-3.5 border-t border-slate-100">
-        <div className="text-xs font-semibold text-slate-800">Vincoli di Mobilità & Asimmetrie</div>
+      <SetupAccordion
+        title="Vincoli di Mobilità & Asimmetrie"
+        summary={mobilitySummary}
+        expanded={openGroups.mobility}
+        onToggle={() => toggleGroup('mobility')}
+      >
 
         {exerciseId === 'squat' && (
           <>
@@ -760,6 +948,26 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
           />
         )}
 
+        <PrecisionSlider
+          id="spine-mob"
+          label={
+            exerciseId === 'crunch'
+              ? 'Mobilità Colonna (Flessione)'
+              : exerciseId === 'bench'
+              ? 'Mobilità Colonna (Arco Toracico)'
+              : 'Mobilità Colonna (Toraco-Lombare)'
+          }
+          valueLabel={`${settings.spineMobilityDeg ?? 45}°`}
+          valueTone={(settings.spineMobilityDeg ?? 45) < 32 ? 'text-amber-700' : 'text-slate-900'}
+          min={20}
+          max={65}
+          step={1}
+          value={settings.spineMobilityDeg ?? 45}
+          minCaption="20° Rigida"
+          maxCaption="65° Ampia"
+          onChange={(v) => onSettingsChange({ ...settings, spineMobilityDeg: v })}
+        />
+
         {(exerciseId === 'squat' || exerciseId === 'deadlift') && (
           <PrecisionSlider
             id="ankle-asym"
@@ -809,20 +1017,24 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
           maxCaption="DX Dominante"
           onChange={(v) => onSettingsChange({ ...settings, unilateralBiasPct: v })}
         />
-      </div>
+      </SetupAccordion>
 
       {/* Group 3: Technical Fault Simulator */}
-      <div className="flex flex-col gap-2 pt-3.5 border-t border-slate-100">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+      <SetupAccordion
+        title={
+          <>
             {settings.technicalFault === 'none' ? (
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
             ) : (
-              <AlertTriangle className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />
+              <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
             )}
-            Simulatore Errore Tecnico
-          </span>
-        </div>
+            <span>Simulatore Errore Tecnico</span>
+          </>
+        }
+        summary={faultSummary}
+        expanded={openGroups.fault}
+        onToggle={() => toggleGroup('fault')}
+      >
         <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
           {faultOptions.map((opt) => {
             const isActive = settings.technicalFault === opt.id;
@@ -850,16 +1062,20 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             );
           })}
         </div>
-      </div>
+      </SetupAccordion>
 
       {/* Group 4: Ghost Comparison Overlay */}
-      <div className="flex flex-col gap-2 pt-3.5 border-t border-slate-100">
-        <div className="flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-            <Layers className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
-            Confronto Fantasma (Overlay)
-          </span>
-        </div>
+      <SetupAccordion
+        title={
+          <>
+            <Layers className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+            <span>Confronto Fantasma (Overlay)</span>
+          </>
+        }
+        summary={ghostSummary}
+        expanded={openGroups.ghost}
+        onToggle={() => toggleGroup('ghost')}
+      >
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -887,7 +1103,7 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = ({
             </button>
           ))}
         </div>
-      </div>
+      </SetupAccordion>
     </div>
   );
-};
+});

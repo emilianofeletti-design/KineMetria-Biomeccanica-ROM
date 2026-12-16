@@ -1,6 +1,8 @@
 import * as THREE from 'three';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { readCachedAtlasFromDb, writeCachedAtlasToDb } from './atlasDbCache';
 import { INACTIVE_ACTIVATION_THRESHOLD, MuscleInfo } from './muscles';
 import { Pose3D, Vec3 } from './pose3d';
 import { Anthropometrics, ExerciseId } from './types';
@@ -84,29 +86,12 @@ const REST_BONES: BoneSegmentDef[] = [
   { a: [0.018, 0.810, 0.256], b: [0.086, 0.677, 0.276], ant: [1, 0, 0] },
 ];
 
-// Role-Differentiated Biomechanical Écorché Palette (ACES-Filmic calibrated):
-// - Inattivo / Riposo (<18%): Neutral matte anatomical taupe (zero illumination)
-// - Protagonista (Prime): Coral-Crimson -> Radiant Ruby-Scarlet (highest glow)
-// - Sinergico (Synergist): Burnished Gold-Amber -> Vivid Tangerine-Orange
-// - Stabilizzatore (Stabilizer): Cool Teal -> Luminous Cyan-Azure
-const REST_MUSCLE_COLOR = new THREE.Color('#6E6361');
-const PASSIVE_MUSCLE_COLOR = new THREE.Color('#6E6361');
-const DIMMED_MUSCLE_COLOR = new THREE.Color('#5A5250');
-
-const PRIME_LOW_COLOR = new THREE.Color('#D62828');
-const PRIME_PEAK_COLOR = new THREE.Color('#FF0824');
-const PRIME_EMISSIVE_LOW = new THREE.Color('#8C1010');
-const PRIME_EMISSIVE_PEAK = new THREE.Color('#F00018');
-
-const SYN_LOW_COLOR = new THREE.Color('#E08B12');
-const SYN_PEAK_COLOR = new THREE.Color('#FF6200');
-const SYN_EMISSIVE_LOW = new THREE.Color('#8A4800');
-const SYN_EMISSIVE_PEAK = new THREE.Color('#E85500');
-
-const STAB_LOW_COLOR = new THREE.Color('#1289A1');
-const STAB_PEAK_COLOR = new THREE.Color('#00A6EC');
-const STAB_EMISSIVE_LOW = new THREE.Color('#074C5C');
-const STAB_EMISSIVE_PEAK = new THREE.Color('#0584BA');
+// Neutral anatomical base tones for inactive / resting / dimmed muscles.
+// Active role hues & light-to-dark effort ramps are read directly from MuscleInfo (muscles.ts)
+// so 3D écorché, 2D SVG, and MuscleActivationPanel share ONE single source of truth.
+const REST_MUSCLE_COLOR = new THREE.Color('#98908C');
+const PASSIVE_MUSCLE_COLOR = new THREE.Color('#8A827E');
+const DIMMED_MUSCLE_COLOR = new THREE.Color('#665E5B');
 
 // Pre-allocated math scratch objects for zero-GC per-frame skinning updates
 const _vA = new THREE.Vector3();
@@ -131,7 +116,6 @@ const _vUp = new THREE.Vector3(0, 1, 0);
 const _matBasis = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _colA = new THREE.Color();
-const _colB = new THREE.Color();
 const _colE = new THREE.Color();
 
 /**
@@ -721,8 +705,8 @@ function computeVertexSkinWeights(
         outW[0] = 1 - wUp;
         outW[1] = wUp;
       } else if (y < 0.835) {
-        // Distal wrist blend into Hand around capitate (y ≈ 0.810)
-        const wHand = smoothstep(0.835, 0.79, y) * 0.45;
+        // Distal wrist blend smoothly reaches 100% Hand on palm & fingers (y <= 0.76)
+        const wHand = smoothstep(0.835, 0.76, y);
         outIdx[0] = fArmB;
         outIdx[1] = handB;
         outW[0] = 1 - wHand;
@@ -781,9 +765,13 @@ function computeVertexSkinWeights(
         outIdx[1] = thighB;
         outW[0] = 1 - wThigh;
         outW[1] = wThigh;
-      } else if (y < 0.09) {
-        // Ankle & Achilles insertion blend onto Foot
-        const wFoot = smoothstep(0.09, 0.03, y) * 0.65;
+      } else if (y < 0.105) {
+        // Distal ankle/toe tendons (EDL, EHL, FDL, FHL, tibialis, fibularis) transition smoothly
+        // to 100% Foot weight across the ankle crease (ankle rest pos: x ≈ -0.035, y ≈ 0.064)
+        // so toe tendons never detach from the foot skeleton at extreme plantarflexion/dorsiflexion.
+        const wFootY = smoothstep(0.095, 0.048, y);
+        const wFootX = smoothstep(-0.005, 0.035, x) * smoothstep(0.105, 0.062, y);
+        const wFoot = Math.max(wFootY, wFootX);
         outIdx[0] = shinB;
         outIdx[1] = footB;
         outW[0] = 1 - wFoot;
@@ -796,7 +784,9 @@ function computeVertexSkinWeights(
     }
 
     case 'foot': {
-      const wShin = smoothstep(0.045, 0.08, y) * 0.3;
+      // Only the talar dome directly inside the ankle mortise blends lightly onto Shin;
+      // midfoot, forefoot, sole, and toes stay 100% rigid with Foot bone.
+      const wShin = smoothstep(0.058, 0.088, y) * smoothstep(0.015, -0.015, x) * 0.22;
       outIdx[0] = footB;
       outIdx[1] = shinB;
       outW[0] = 1 - wShin;
@@ -811,82 +801,95 @@ function computeVertexSkinWeights(
  * adds `restPos` (for 3D striated muscle grain without UVs), and attaches exact
  * `skinIndex` + `skinWeight` attributes for GPU Linear Blend Skinning.
  */
+const _prepVec = new THREE.Vector3();
+const _prepNorm = new THREE.Vector3();
+const _prepNormMat = new THREE.Matrix3();
+
 function prepareAnatomicalGeometry(
   rawGeo: THREE.BufferGeometry,
   meshName: string,
-  isBone: boolean
+  isBone: boolean,
+  matrixWorld: THREE.Matrix4
 ): THREE.BufferGeometry {
-  const geo = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
-  const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-  const normAttr = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
-  const count = posAttr.count;
+  const srcGeo = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo;
+  const srcPos = srcGeo.getAttribute('position');
+  const srcNorm = srcGeo.getAttribute('normal');
+  const count = srcPos.count;
 
   const scale = isBone ? SKELETON_SCALE : MUSCLES_SCALE;
   const center = isBone ? SKELETON_CENTER_MM : MUSCLES_CENTER_MM;
   const zone = classifyAnatomicalZone(meshName, isBone);
 
+  const positions = new Float32Array(count * 3);
+  const normals = srcNorm ? new Float32Array(count * 3) : null;
   const restPositions = new Float32Array(count * 3);
   const skinIndices = new Uint16Array(count * 4);
   const skinWeights = new Float32Array(count * 4);
 
   const idxTuple: [number, number, number, number] = [0, 0, 0, 0];
   const wTuple: [number, number, number, number] = [1, 0, 0, 0];
+  _prepNormMat.getNormalMatrix(matrixWorld);
 
   for (let i = 0; i < count; i++) {
-    const gx = posAttr.getX(i);
-    const gy = posAttr.getY(i);
-    const gz = posAttr.getZ(i);
+    // Decode quantized/interleaved local coordinates cleanly into Float32 scene space
+    _prepVec.fromBufferAttribute(srcPos, i).applyMatrix4(matrixWorld);
 
     // Recover exact BodyParts3D source millimeters
-    const srcX = gx / scale + center[0];
-    const srcZ = gy / scale + center[2];
-    const srcY = -gz / scale + center[1];
+    const srcX = _prepVec.x / scale + center[0];
+    const srcZ = _prepVec.y / scale + center[2];
+    const srcY = -_prepVec.z / scale + center[1];
 
     // Map into right-handed KineMetria meters (+X anterior, +Y up from soles, +Z right)
     const kx = -(srcY - ORIGIN_Y_MM) * 0.001;
     const ky = (srcZ - FLOOR_Z_MM) * 0.001;
     const kz = -(srcX - ORIGIN_X_MM) * 0.001;
 
-    posAttr.setXYZ(i, kx, ky, kz);
-    restPositions[i * 3] = kx;
-    restPositions[i * 3 + 1] = ky;
-    restPositions[i * 3 + 2] = kz;
+    const i3 = i * 3;
+    positions[i3] = kx;
+    positions[i3 + 1] = ky;
+    positions[i3 + 2] = kz;
 
-    if (normAttr) {
-      const nx = normAttr.getX(i);
-      const ny = normAttr.getY(i);
-      const nz = normAttr.getZ(i);
+    restPositions[i3] = kx;
+    restPositions[i3 + 1] = ky;
+    restPositions[i3 + 2] = kz;
+
+    if (srcNorm && normals) {
+      _prepNorm.fromBufferAttribute(srcNorm, i).applyMatrix3(_prepNormMat).normalize();
       // Matching +90° Y rotation on normals (determinant = +1)
-      normAttr.setXYZ(i, nz, ny, -nx);
+      normals[i3] = _prepNorm.z;
+      normals[i3 + 1] = _prepNorm.y;
+      normals[i3 + 2] = -_prepNorm.x;
     }
 
     computeVertexSkinWeights(kx, ky, kz, zone, meshName, idxTuple, wTuple);
-    skinIndices[i * 4] = idxTuple[0];
-    skinIndices[i * 4 + 1] = idxTuple[1];
-    skinIndices[i * 4 + 2] = idxTuple[2];
-    skinIndices[i * 4 + 3] = idxTuple[3];
+    const i4 = i * 4;
+    skinIndices[i4] = idxTuple[0];
+    skinIndices[i4 + 1] = idxTuple[1];
+    skinIndices[i4 + 2] = idxTuple[2];
+    skinIndices[i4 + 3] = idxTuple[3];
 
-    skinWeights[i * 4] = wTuple[0];
-    skinWeights[i * 4 + 1] = wTuple[1];
-    skinWeights[i * 4 + 2] = wTuple[2];
-    skinWeights[i * 4 + 3] = wTuple[3];
+    skinWeights[i4] = wTuple[0];
+    skinWeights[i4 + 1] = wTuple[1];
+    skinWeights[i4 + 2] = wTuple[2];
+    skinWeights[i4 + 3] = wTuple[3];
   }
 
-  // Strip extraneous attributes so mergeGeometries succeeds cleanly across all meshes
-  for (const attrName of Object.keys(geo.attributes)) {
-    if (attrName !== 'position' && attrName !== 'normal') {
-      geo.deleteAttribute(attrName);
-    }
-  }
-  if (!geo.getAttribute('normal')) {
-    geo.computeVertexNormals();
+  if (srcGeo !== rawGeo) {
+    srcGeo.dispose();
   }
 
-  geo.setAttribute('restPos', new THREE.BufferAttribute(restPositions, 3));
-  geo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
-  geo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+  const outGeo = new THREE.BufferGeometry();
+  outGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (normals) {
+    outGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  } else {
+    outGeo.computeVertexNormals();
+  }
+  outGeo.setAttribute('restPos', new THREE.BufferAttribute(restPositions, 3));
+  outGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+  outGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
 
-  return geo;
+  return outGeo;
 }
 
 /**
@@ -960,25 +963,39 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        // Anatomical deep-muscle window: reveals real 3D erector spinae beneath the medial
-        // thoracolumbar aponeurosis of latissimus-dorsi (mode 1) or rhomboids/erector beneath trapezius (mode 2)
+        // Anatomical deep-muscle windows:
+        // - Mode 1: lumbar erector window beneath latissimus-dorsi thoracolumbar aponeurosis
+        // - Mode 2/3: thoracic erector / rhomboid window beneath trapezius
+        // - Mode 4: anterior rectus-sheath window along linea semilunaris of obliques so
+        //           rectus-abdominis (core) shows its exact true color on the front abdomen
         float windowEdge = 0.0;
-        if (uWindowStrength > 0.5 && vRestPos.x < -0.018) {
-          if (uWindowMode > 0.5 && uWindowMode < 1.5 && vRestPos.y > 0.82 && vRestPos.y < 1.21) {
-            float topFade = 1.0 - smoothstep(1.07, 1.21, vRestPos.y);
-            float botFade = smoothstep(0.82, 0.90, vRestPos.y);
-            float halfW = 0.076 * topFade * botFade;
-            float distToEdge = abs(vRestPos.z) - halfW;
-            if (distToEdge < 0.0) discard;
-            windowEdge = 1.0 - smoothstep(0.0, 0.008, distToEdge);
-          } else if (uWindowMode > 1.5 && vRestPos.y > 1.05 && vRestPos.y < 1.35) {
-            float targetW = uWindowMode > 2.5 ? 0.082 : 0.056;
-            float topFade = 1.0 - smoothstep(1.24, 1.35, vRestPos.y);
-            float botFade = smoothstep(1.05, 1.13, vRestPos.y);
-            float halfW = targetW * topFade * botFade;
-            float distToEdge = abs(vRestPos.z) - halfW;
-            if (distToEdge < 0.0) discard;
-            windowEdge = 1.0 - smoothstep(0.0, 0.007, distToEdge);
+        if (uWindowStrength > 0.5) {
+          if (uWindowMode > 3.5) {
+            if (vRestPos.x > 0.048 && vRestPos.y > 0.815 && vRestPos.y < 1.205) {
+              float lowTaper = smoothstep(0.815, 0.94, vRestPos.y);
+              float topFade = 1.0 - smoothstep(1.13, 1.205, vRestPos.y);
+              float halfW = mix(0.036, 0.072, lowTaper) * topFade;
+              float distToEdge = abs(vRestPos.z) - halfW;
+              if (distToEdge < 0.0) discard;
+              windowEdge = 1.0 - smoothstep(0.0, 0.007, distToEdge);
+            }
+          } else if (vRestPos.x < -0.018) {
+            if (uWindowMode > 0.5 && uWindowMode < 1.5 && vRestPos.y > 0.82 && vRestPos.y < 1.21) {
+              float topFade = 1.0 - smoothstep(1.07, 1.21, vRestPos.y);
+              float botFade = smoothstep(0.82, 0.90, vRestPos.y);
+              float halfW = 0.076 * topFade * botFade;
+              float distToEdge = abs(vRestPos.z) - halfW;
+              if (distToEdge < 0.0) discard;
+              windowEdge = 1.0 - smoothstep(0.0, 0.008, distToEdge);
+            } else if (uWindowMode > 1.5 && vRestPos.y > 1.05 && vRestPos.y < 1.35) {
+              float targetW = uWindowMode > 2.5 ? 0.082 : 0.056;
+              float topFade = 1.0 - smoothstep(1.24, 1.35, vRestPos.y);
+              float botFade = smoothstep(1.05, 1.13, vRestPos.y);
+              float halfW = targetW * topFade * botFade;
+              float distToEdge = abs(vRestPos.z) - halfW;
+              if (distToEdge < 0.0) discard;
+              windowEdge = 1.0 - smoothstep(0.0, 0.007, distToEdge);
+            }
           }
         }
         // Fine anatomical myofibril striations (2-4mm fascicle grain) locked to 3D rest-pose coords
@@ -1006,7 +1023,7 @@ function createStriatedMuscleMaterial(baseColor: THREE.Color, isGhost: boolean):
         totalEmissiveRadiance *= mix(1.0, emFiber, clamp(uActivation * 1.25, 0.0, 1.0));`
       );
   };
-  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v6';
+  mat.customProgramCacheKey = () => 'kinemetria-striated-ecorche-v7';
 
   return mat;
 }
@@ -1087,12 +1104,29 @@ export function loadAnatomyAtlasCache(): Promise<AnatomyAtlasCache> {
   if (atlasLoadPromise) return atlasLoadPromise;
 
   atlasLoadPromise = (async () => {
+    const cached = await readCachedAtlasFromDb();
+    if (cached) {
+      const { restMatrices, inverses, restLengths } = createRestBindInverses();
+      return {
+        muscleGeosByGroup: cached.muscleGeosByGroup,
+        skeletonGeo: cached.skeletonGeo,
+        restMatrices,
+        bindInverses: inverses,
+        restLengths,
+      };
+    }
+
+    await MeshoptDecoder.ready;
     const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
     const baseUrl = import.meta.env.BASE_URL || '/';
     const [musclesGltf, skeletonGltf] = await Promise.all([
       loader.loadAsync(`${baseUrl}models/muscles.glb`),
       loader.loadAsync(`${baseUrl}models/skeleton.glb`),
     ]);
+
+    musclesGltf.scene.updateMatrixWorld(true);
+    skeletonGltf.scene.updateMatrixWorld(true);
 
     // Group & skin all 177 real MRI muscles by KineMetria muscle group
     const groupedMuscleGeos: Record<string, THREE.BufferGeometry[]> = {};
@@ -1100,7 +1134,7 @@ export function loadAnatomyAtlasCache(): Promise<AnatomyAtlasCache> {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
         const groupId = classifyMuscleGroup(mesh.name);
-        const prepared = prepareAnatomicalGeometry(mesh.geometry, mesh.name, false);
+        const prepared = prepareAnatomicalGeometry(mesh.geometry, mesh.name, false, mesh.matrixWorld);
         if (!groupedMuscleGeos[groupId]) groupedMuscleGeos[groupId] = [];
         groupedMuscleGeos[groupId].push(prepared);
         mesh.geometry.dispose();
@@ -1122,7 +1156,7 @@ export function loadAnatomyAtlasCache(): Promise<AnatomyAtlasCache> {
     skeletonGltf.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
         const mesh = obj as THREE.Mesh;
-        boneGeos.push(prepareAnatomicalGeometry(mesh.geometry, mesh.name, true));
+        boneGeos.push(prepareAnatomicalGeometry(mesh.geometry, mesh.name, true, mesh.matrixWorld));
         mesh.geometry.dispose();
       }
     });
@@ -1132,6 +1166,9 @@ export function loadAnatomyAtlasCache(): Promise<AnatomyAtlasCache> {
       throw new Error('Failed to merge BodyParts3D skeleton geometry');
     }
     skeletonGeo.computeBoundingSphere();
+
+    // Persist GPU-ready buffers asynchronously so future visits start without downloading or merging
+    void writeCachedAtlasToDb(muscleGeosByGroup, skeletonGeo);
 
     const { restMatrices, inverses, restLengths } = createRestBindInverses();
 
@@ -1346,6 +1383,12 @@ export function createAnatomyAtlasRig(
   };
 }
 
+const _segUp = new THREE.Vector3();
+const _pelvisAnt = new THREE.Vector3();
+const _spineMidAnt = new THREE.Vector3();
+const _thoraxAnt = new THREE.Vector3();
+const _headAnt = new THREE.Vector3();
+
 /**
  * Drives all 16 biomechanical skeleton bones from solvePose3D (with exact user anthropometric
  * bone lengths and proportional mass scaling), and updates direct muscle-tissue illumination.
@@ -1360,7 +1403,7 @@ export function updateAnatomyAtlasRig(
   displayMode: AnatomyDisplayMode,
   highlightedMuscleId: string | null
 ) {
-  const isBench = exerciseId === 'bench';
+  const isSupine = exerciseId === 'bench' || exerciseId === 'crunch';
 
   // Proportional anthropometric radial scaling (referenced to BodyParts3D 165cm / 68kg base)
   const chestScaleX = THREE.MathUtils.clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
@@ -1380,14 +1423,14 @@ export function updateAnatomyAtlasRig(
       pose.neckBase.z - pose.pelvisCenter.z
     )
     .normalize();
-  if (isBench) {
+  if (isSupine) {
     _torsoAnt.set(-_torsoUp.y, _torsoUp.x, 0);
   } else {
     _torsoAnt.set(_torsoUp.y, -_torsoUp.x, 0);
   }
   _torsoAnt.addScaledVector(_torsoUp, -_torsoAnt.dot(_torsoUp));
   if (_torsoAnt.lengthSq() < 1e-4) {
-    _torsoAnt.set(isBench ? 0 : 1, isBench ? 1 : 0, 0);
+    _torsoAnt.set(isSupine ? 0 : 1, isSupine ? 1 : 0, 0);
   } else {
     _torsoAnt.normalize();
   }
@@ -1415,41 +1458,75 @@ export function updateAnatomyAtlasRig(
   };
 
   // =========================================================================
-  // 1) SPINE, PELVIS, THORAX & HEAD (with live lumbar curvature deformation)
+  // 1) MULTI-SEGMENT VERTEBRAL COLUMN: PELVIS, LUMBAR/SPINE_MID, THORAX & HEAD
   // =========================================================================
-  // pose.lumbarCurveOffsetM > 0 bows mid-spine posteriorly (-_torsoAnt: kyphosis / butt-wink),
-  // pose.lumbarCurveOffsetM < 0 bows mid-spine anteriorly (+_torsoAnt: hyperlordosis / high arch).
-  const curveM = pose.lumbarCurveOffsetM || 0;
-  const pelvisBot: Vec3 = {
-    x: pose.pelvisCenter.x - _torsoUp.x * 0.06,
-    y: pose.pelvisCenter.y - _torsoUp.y * 0.06,
-    z: pose.pelvisCenter.z - _torsoUp.z * 0.06,
-  };
-  const pelvisTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.24);
+  // pose.lumbarCurveOffsetM > 0 bows mid-spine posteriorly (-_torsoAnt: kyphosis / butt-wink / crunch curl),
+  // pose.lumbarCurveOffsetM < 0 bows mid-spine anteriorly (+_torsoAnt: hyperlordosis / bench arch).
+  // pose.thoracicCurveOffsetM refines upper-thoracic curve independently (proud chest extension vs kyphosis/curl).
+  const lumbarM = pose.lumbarCurveOffsetM || 0;
+  const thoracicM = pose.thoracicCurveOffsetM ?? lumbarM * 0.72;
+
+  const pelvisTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.25);
   const pelvisTop: Vec3 = {
-    x: pelvisTopRaw.x - _torsoAnt.x * curveM * 0.55,
-    y: pelvisTopRaw.y - _torsoAnt.y * curveM * 0.55,
-    z: pelvisTopRaw.z - _torsoAnt.z * curveM * 0.55,
+    x: pelvisTopRaw.x - _torsoAnt.x * lumbarM * 0.56,
+    y: pelvisTopRaw.y - _torsoAnt.y * lumbarM * 0.56,
+    z: pelvisTopRaw.z - _torsoAnt.z * lumbarM * 0.56,
   };
-  const spineTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.6);
+  const spineTopRaw = lerpPt(pose.pelvisCenter, pose.neckBase, 0.59);
+  const spineTopOff = lumbarM * 0.76 + thoracicM * 0.30;
   const spineTop: Vec3 = {
-    x: spineTopRaw.x - _torsoAnt.x * curveM,
-    y: spineTopRaw.y - _torsoAnt.y * curveM,
-    z: spineTopRaw.z - _torsoAnt.z * curveM,
+    x: spineTopRaw.x - _torsoAnt.x * spineTopOff,
+    y: spineTopRaw.y - _torsoAnt.y * spineTopOff,
+    z: spineTopRaw.z - _torsoAnt.z * spineTopOff,
   };
+
+  // Orient lower pelvis tail along the true lower-lumbar tangent so pelvis stays anchored on mat during Crunch
+  _segUp.set(
+    pelvisTop.x - pose.pelvisCenter.x,
+    pelvisTop.y - pose.pelvisCenter.y,
+    pelvisTop.z - pose.pelvisCenter.z
+  );
+  if (_segUp.lengthSq() > 1e-6) _segUp.normalize();
+  else _segUp.copy(_torsoUp);
+  const pelvisBot: Vec3 = {
+    x: pose.pelvisCenter.x - _segUp.x * 0.06,
+    y: pose.pelvisCenter.y - _segUp.y * 0.06,
+    z: pose.pelvisCenter.z - _segUp.z * 0.06,
+  };
+
   const headTop: Vec3 = {
     x: pose.neckBase.x + (pose.head.x - pose.neckBase.x) * 1.15,
     y: pose.neckBase.y + (pose.head.y - pose.neckBase.y) * 1.15,
     z: pose.neckBase.z + (pose.head.z - pose.neckBase.z) * 1.15,
   };
 
-  setBone(BONE.PELVIS, pelvisBot, pelvisTop, _torsoAnt, chestScaleX * 0.96, shoulderScaleZ * 0.94);
-  setBone(BONE.SPINE_MID, pelvisTop, spineTop, _torsoAnt, chestScaleX * 0.98, shoulderScaleZ * 0.95);
-  setBone(BONE.THORAX, spineTop, pose.neckBase, _torsoAnt, chestScaleX, shoulderScaleZ);
-  if (isBench) {
-    setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _torsoAnt, heightScale, heightScale, heightScale);
+  // Per-segment exact orthogonal anterior normals: cross(_segUp, _torsoRight) === local anterior chest normal
+  // in BOTH upright and supine frames without any sign flips or shear!
+  const computeSegmentAnt = (a: Vec3, b: Vec3, out: THREE.Vector3) => {
+    _segUp.set(b.x - a.x, b.y - a.y, b.z - a.z);
+    if (_segUp.lengthSq() < 1e-6) {
+      out.copy(_torsoAnt);
+      return out;
+    }
+    _segUp.normalize();
+    out.crossVectors(_segUp, _torsoRight);
+    if (out.lengthSq() < 1e-4) out.copy(_torsoAnt);
+    else out.normalize();
+    return out;
+  };
+
+  computeSegmentAnt(pelvisBot, pelvisTop, _pelvisAnt);
+  computeSegmentAnt(pelvisTop, spineTop, _spineMidAnt);
+  computeSegmentAnt(spineTop, pose.neckBase, _thoraxAnt);
+  computeSegmentAnt(pose.neckBase, headTop, _headAnt);
+
+  setBone(BONE.PELVIS, pelvisBot, pelvisTop, _pelvisAnt, chestScaleX * 0.96, shoulderScaleZ * 0.94);
+  setBone(BONE.SPINE_MID, pelvisTop, spineTop, _spineMidAnt, chestScaleX * 0.98, shoulderScaleZ * 0.95);
+  setBone(BONE.THORAX, spineTop, pose.neckBase, _thoraxAnt, chestScaleX, shoulderScaleZ);
+  if (isSupine) {
+    setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _headAnt, heightScale, heightScale, heightScale);
   } else {
-    _vTmp1.set(1, 0, 0).lerp(_torsoAnt, 0.35).normalize();
+    _vTmp1.set(1, 0, 0).lerp(_headAnt, 0.45).normalize();
     setBone(BONE.NECK_HEAD, pose.neckBase, headTop, _vTmp1, heightScale, heightScale, heightScale);
   }
 
@@ -1471,16 +1548,16 @@ export function updateAnatomyAtlasRig(
     _femAnt.set(-_vTmp1.y, _vTmp1.x, 0);
     if (_femAnt.lengthSq() < 1e-4) _femAnt.copy(_torsoAnt);
     else _femAnt.normalize();
-    if (isBench) _femAnt.negate();
+    if (isSupine) _femAnt.negate();
 
     setBone(thighIdx, hip, knee, _femAnt, massScale, massScale);
 
-    // Shin anterior normal (points +X standing, -X supine on bench)
+    // Shin anterior normal (points +X standing, -X supine on bench/mat)
     _vTmp2.set(ankle.x - knee.x, ankle.y - knee.y, ankle.z - knee.z).normalize();
     _tibAnt.set(-_vTmp2.y, _vTmp2.x, 0);
-    if (_tibAnt.lengthSq() < 1e-4) _tibAnt.set(isBench ? -1 : 1, 0, 0);
+    if (_tibAnt.lengthSq() < 1e-4) _tibAnt.set(isSupine ? -1 : 1, 0, 0);
     else _tibAnt.normalize();
-    if (isBench ? _tibAnt.x > 0.15 : _tibAnt.x < -0.15) _tibAnt.negate();
+    if (isSupine ? _tibAnt.x > 0.15 : _tibAnt.x < -0.15) _tibAnt.negate();
 
     setBone(shinIdx, knee, ankle, _tibAnt, massScale, massScale);
 
@@ -1490,9 +1567,9 @@ export function updateAnatomyAtlasRig(
     setBone(footIdx, heelLift, toeLift, _vUp, heightScale, heightScale);
   };
 
-  // On supine Bench Press (head +X, chest +Y), anatomical Right = anterior x superior = -Z (pose.*.left)
+  // On supine exercises (Bench & Crunch: head +X, chest +Y), anatomical Right = -Z (pose.*.left)
   // and anatomical Left = +Z (pose.*.right), keeping left/right limbs 100% aligned with the supine torso!
-  const legL = isBench
+  const legL = isSupine
     ? {
         hip: pose.hips.right,
         knee: pose.knees.right,
@@ -1507,7 +1584,7 @@ export function updateAnatomyAtlasRig(
         heel: pose.footHeels.left,
         toe: pose.footToes.left,
       };
-  const legR = isBench
+  const legR = isSupine
     ? {
         hip: pose.hips.left,
         knee: pose.knees.left,
@@ -1568,9 +1645,11 @@ export function updateAnatomyAtlasRig(
 
     setBone(uArmIdx, shoulder, elbow, _armFlex, massScale, massScale);
 
-    // Exercise-specific pronated anatomical palm normal (thumbs medial, palm gripping bar shaft cleanly):
-    // Pull-up / OHP / Squat: palm faces +X (forward); Bench (supine) & Deadlift (double-overhand): palm faces -X
-    if (exerciseId === 'bench' || exerciseId === 'deadlift') {
+    // Exercise-specific anatomical palm normal:
+    // Pull-up / OHP / Squat: palm faces +X; Bench & Deadlift: palm faces -X; Crunch: relaxed palm facing thorax/inward
+    if (exerciseId === 'crunch') {
+      _handAnt.copy(_thoraxAnt).negate();
+    } else if (exerciseId === 'bench' || exerciseId === 'deadlift') {
       _handAnt.set(-1, 0, 0);
     } else {
       _handAnt.set(1, 0, 0);
@@ -1584,10 +1663,11 @@ export function updateAnatomyAtlasRig(
       _handAnt.normalize();
     }
 
-    // Pull carpal wrist joint ~4.5 cm proximal to bar shaft (plus ~1.2 cm dorsal clearance so bar rests
-    // squarely inside the closed palm/metacarpal grip pocket, NEVER piercing through the wrist joint!)
+    // Pull carpal wrist joint proximal to bar shaft (in Crunch, hands rest open on sternum/temples/overhead)
     const proximalOffset =
-      exerciseId === 'deadlift'
+      exerciseId === 'crunch'
+        ? 0.012
+        : exerciseId === 'deadlift'
         ? 0.050
         : exerciseId === 'pullup'
         ? 0.044
@@ -1595,10 +1675,10 @@ export function updateAnatomyAtlasRig(
         ? 0.044
         : 0.042;
     const dorsalClearance =
-      exerciseId === 'pullup'
+      exerciseId === 'crunch'
+        ? 0.0
+        : exerciseId === 'pullup'
         ? 0.013
-        : exerciseId === 'deadlift'
-        ? 0.012
         : 0.012;
     const safeProximal = Math.min(proximalOffset, elbowToBarLen * 0.26);
 
@@ -1612,19 +1692,29 @@ export function updateAnatomyAtlasRig(
     _foreAnt.copy(_handAnt);
     setBone(fArmIdx, elbow, actualWrist, _foreAnt, massScale, massScale);
 
-    // Compact closed-fist grip wrapping tightly around the 30mm steel bar shaft without splayed fingertips
+    // Compact closed-fist grip on barbell/bar vs relaxed open palm in Crunch
+    const tipForward = exerciseId === 'crunch' ? 0.068 : 0.032;
+    const tipAnt = exerciseId === 'crunch' ? 0.008 : 0.026;
     const handTip: Vec3 = {
-      x: gripPt.x + _vTmp3.x * 0.032 + _handAnt.x * 0.026,
-      y: gripPt.y + _vTmp3.y * 0.032 + _handAnt.y * 0.026,
-      z: gripPt.z + _vTmp3.z * 0.032 + _handAnt.z * 0.026,
+      x: gripPt.x + _vTmp3.x * tipForward + _handAnt.x * tipAnt,
+      y: gripPt.y + _vTmp3.y * tipForward + _handAnt.y * tipAnt,
+      z: gripPt.z + _vTmp3.z * tipForward + _handAnt.z * tipAnt,
     };
-    setBone(handIdx, actualWrist, handTip, _handAnt, heightScale * 0.92, heightScale * 0.92, heightScale * 0.56);
+    setBone(
+      handIdx,
+      actualWrist,
+      handTip,
+      _handAnt,
+      heightScale * 0.92,
+      heightScale * 0.92,
+      exerciseId === 'crunch' ? heightScale * 0.78 : heightScale * 0.56
+    );
   };
 
-  const armL = isBench
+  const armL = isSupine
     ? { shoulder: pose.shoulders.right, elbow: pose.elbows.right, wrist: pose.wrists.right }
     : { shoulder: pose.shoulders.left, elbow: pose.elbows.left, wrist: pose.wrists.left };
-  const armR = isBench
+  const armR = isSupine
     ? { shoulder: pose.shoulders.left, elbow: pose.elbows.left, wrist: pose.wrists.left }
     : { shoulder: pose.shoulders.right, elbow: pose.elbows.right, wrist: pose.wrists.right };
 
@@ -1637,7 +1727,7 @@ export function updateAnatomyAtlasRig(
   // =========================================================================
   // 4) BARBELL PLACEMENT
   // =========================================================================
-  const hasBarbell = exerciseId !== 'pullup';
+  const hasBarbell = exerciseId !== 'pullup' && exerciseId !== 'crunch';
   rig.barGroup.visible = hasBarbell;
   if (hasBarbell) {
     rig.barGroup.position.set(pose.barCenter.x, pose.barCenter.y, pose.barCenter.z);
@@ -1672,9 +1762,13 @@ export function updateAnatomyAtlasRig(
     const latsInfo = muscleLookup.get('lats');
     const trapInfo = muscleLookup.get('trapezius');
     const rhomboidsInfo = muscleLookup.get('rhomboids');
+    const coreInfo = muscleLookup.get('core');
 
     const erectorActive = Boolean(
       showMuscles && erectorInfo && erectorInfo.activation >= INACTIVE_ACTIVATION_THRESHOLD
+    );
+    const coreActive = Boolean(
+      showMuscles && coreInfo && coreInfo.activation >= INACTIVE_ACTIVATION_THRESHOLD
     );
     const openLumbarWindow = Boolean(
       showMuscles &&
@@ -1703,6 +1797,12 @@ export function updateAnatomyAtlasRig(
             erectorInfo!.activation >= 0.72 &&
             erectorInfo!.activation > (trapInfo?.activation ?? 0) + 0.12))
     );
+    const openRectusSheathWindow = Boolean(
+      showMuscles &&
+        !isXray &&
+        highlightedMuscleId !== 'obliques' &&
+        (highlightedMuscleId === 'core' || coreActive)
+    );
 
     for (const [groupId, mesh] of Object.entries(rig.muscleMeshesByGroup)) {
       const mat = rig.muscleMaterialsByGroup[groupId];
@@ -1726,7 +1826,7 @@ export function updateAnatomyAtlasRig(
       const isHighlighted = highlightedMuscleId === groupId;
       const isDimmed = Boolean(highlightedMuscleId && !isHighlighted);
 
-      // Update deep-muscle anatomical dissection windows on superficial back layers
+      // Update deep-muscle anatomical dissection windows on superficial layers
       const uWinMode = mat.userData.uWindowMode as { value: number } | undefined;
       const uWinStr = mat.userData.uWindowStrength as { value: number } | undefined;
       if (uWinMode && uWinStr) {
@@ -1736,6 +1836,9 @@ export function updateAnatomyAtlasRig(
         } else if (groupId === 'trapezius') {
           uWinMode.value = openThoracicRhomboids ? 3.0 : openThoracicErector ? 2.0 : 0.0;
           uWinStr.value = openThoracicRhomboids || openThoracicErector ? 1.0 : 0.0;
+        } else if (groupId === 'obliques') {
+          uWinMode.value = 4.0;
+          uWinStr.value = openRectusSheathWindow ? 1.0 : 0.0;
         } else {
           uWinStr.value = 0.0;
         }
@@ -1762,21 +1865,32 @@ export function updateAnatomyAtlasRig(
       }
 
       const act = THREE.MathUtils.clamp(info.activation, 0, 1);
+      const norm = THREE.MathUtils.clamp(
+        (act - INACTIVE_ACTIVATION_THRESHOLD) / (1 - INACTIVE_ACTIVATION_THRESHOLD),
+        0,
+        1
+      );
+
+      // Single Source of Truth: apply the EXACT canonical sRGB color & emissive from MuscleInfo
+      _colA.setRGB(
+        info.rgb[0] / 255,
+        info.rgb[1] / 255,
+        info.rgb[2] / 255,
+        THREE.SRGBColorSpace
+      );
 
       if (isHighlighted) {
-        if (info.role === 'prime') {
-          mat.color.copy(PRIME_PEAK_COLOR);
-          mat.emissive.copy(PRIME_EMISSIVE_PEAK);
-        } else if (info.role === 'synergist') {
-          mat.color.copy(SYN_PEAK_COLOR);
-          mat.emissive.copy(SYN_EMISSIVE_PEAK);
+        if (info.visualRole === 'inactive' || act < INACTIVE_ACTIVATION_THRESHOLD) {
+          mat.color.copy(REST_MUSCLE_COLOR);
+          mat.emissive.set('#44403C');
+          mat.emissiveIntensity = 0.14;
         } else {
-          mat.color.copy(STAB_PEAK_COLOR);
-          mat.emissive.copy(STAB_EMISSIVE_PEAK);
+          mat.color.copy(_colA);
+          mat.emissive.copy(_colA);
+          mat.emissiveIntensity = 0.16;
         }
-        mat.emissiveIntensity = 0.72;
-        mat.roughness = 0.3;
-        if (uAct) uAct.value = 1.0;
+        mat.roughness = 0.34;
+        if (uAct) uAct.value = 0.85;
       } else if (isDimmed) {
         mat.color.copy(DIMMED_MUSCLE_COLOR);
         mat.emissive.setRGB(0, 0, 0);
@@ -1784,50 +1898,21 @@ export function updateAnatomyAtlasRig(
         mat.roughness = 0.6;
         if (uAct) uAct.value = 0;
       } else if (info.visualRole === 'inactive' || act < INACTIVE_ACTIVATION_THRESHOLD) {
-        // Inactive / Resting muscle (<18%): calm unlit anatomical taupe (zero emissive glow)
-        const t = act / INACTIVE_ACTIVATION_THRESHOLD;
-        _colA.copy(REST_MUSCLE_COLOR);
-        _colB.set('#877B78');
-        mat.color.copy(_colA.lerp(_colB, t * 0.45));
+        // Inactive / Resting muscle (<16%): calm light neutral stone-taupe (zero glow)
+        mat.color.copy(_colA);
         mat.emissive.setRGB(0, 0, 0);
         mat.emissiveIntensity = 0;
-        mat.roughness = 0.58;
+        mat.roughness = 0.56;
         if (uAct) uAct.value = 0;
       } else {
-        const norm = THREE.MathUtils.clamp(
-          (act - INACTIVE_ACTIVATION_THRESHOLD) / (1 - INACTIVE_ACTIVATION_THRESHOLD),
-          0,
-          1
-        );
-        // Immediate chroma onset above 18% + concave glow curve so 25-70% activations respond vividly at once
-        const satBlend = smoothstep(0.0, 0.1, norm);
-        const glowCurve = Math.pow(norm, 0.72);
-
-        if (info.role === 'prime') {
-          _colA.copy(PRIME_LOW_COLOR).lerp(PRIME_PEAK_COLOR, norm);
-          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.8 + satBlend * 0.2);
-          _colE.copy(PRIME_EMISSIVE_LOW).lerp(PRIME_EMISSIVE_PEAK, norm);
-          mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.22 + glowCurve * 0.68;
-          mat.roughness = 0.42 - norm * 0.16;
-          if (uAct) uAct.value = 0.36 + norm * 0.64;
-        } else if (info.role === 'synergist') {
-          _colA.copy(SYN_LOW_COLOR).lerp(SYN_PEAK_COLOR, norm);
-          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.76 + satBlend * 0.24);
-          _colE.copy(SYN_EMISSIVE_LOW).lerp(SYN_EMISSIVE_PEAK, norm);
-          mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.18 + glowCurve * 0.52;
-          mat.roughness = 0.44 - norm * 0.14;
-          if (uAct) uAct.value = 0.3 + norm * 0.65;
-        } else {
-          _colA.copy(STAB_LOW_COLOR).lerp(STAB_PEAK_COLOR, norm);
-          mat.color.copy(REST_MUSCLE_COLOR).lerp(_colA, 0.74 + satBlend * 0.26);
-          _colE.copy(STAB_EMISSIVE_LOW).lerp(STAB_EMISSIVE_PEAK, norm);
-          mat.emissive.copy(_colE);
-          mat.emissiveIntensity = 0.16 + glowCurve * 0.44;
-          mat.roughness = 0.46 - norm * 0.14;
-          if (uAct) uAct.value = 0.26 + norm * 0.64;
-        }
+        // Active muscle: exact canonical light -> mid -> deep-dark color from MuscleInfo
+        mat.color.copy(_colA);
+        _colE.set(info.emissiveHex);
+        // Keep emissive dark & restrained so peak contraction reads unmistakably DARKER (never washed-out neon)
+        mat.emissive.copy(_colE);
+        mat.emissiveIntensity = 0.03 + norm * 0.14;
+        mat.roughness = 0.52 - norm * 0.22;
+        if (uAct) uAct.value = 0.15 + norm * 0.85;
       }
     }
   }

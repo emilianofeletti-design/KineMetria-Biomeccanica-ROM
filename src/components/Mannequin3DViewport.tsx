@@ -11,7 +11,7 @@ import {
   updateAnatomyAtlasRig,
 } from '../biomechanics/anatomyAtlas3d';
 import { DraggableJointId, InteractivePoseState } from '../biomechanics/interactiveIk';
-import { getBenchChestAnchor } from '../biomechanics/kinematics';
+import { getBenchChestAnchor, getCrunchPlateDimensionsCm } from '../biomechanics/kinematics';
 import { MuscleInfo } from '../biomechanics/muscles';
 import { sampleTrajectory3D, solvePose3D } from '../biomechanics/pose3d';
 import { Anthropometrics, ExerciseId, ExerciseSettings, Point2D } from '../biomechanics/types';
@@ -40,6 +40,8 @@ interface Mannequin3DViewportProps {
   } | null;
   customPose: InteractivePoseState | null;
   onJointDrag: (jointId: DraggableJointId, targetSagCm: Point2D, targetZCm?: number) => void;
+  onFrontalWidthDrag?: (kind: 'grip' | 'stance', widthCm: number) => void;
+  isWide?: boolean;
 }
 
 function createMetricFloorTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -105,6 +107,7 @@ function getCameraPresetVectors(
   preset: CameraPresetId,
   exerciseId: ExerciseId
 ): { pos: [number, number, number]; target: [number, number, number] } {
+  const isSupine = exerciseId === 'bench' || exerciseId === 'crunch';
   const targetY =
     exerciseId === 'pullup'
       ? 1.72
@@ -112,8 +115,10 @@ function getCameraPresetVectors(
       ? 1.24
       : exerciseId === 'bench'
       ? 0.72
+      : exerciseId === 'crunch'
+      ? 0.34
       : 0.88;
-  const targetX = exerciseId === 'bench' ? -0.16 : 0.0;
+  const targetX = exerciseId === 'bench' ? -0.16 : exerciseId === 'crunch' ? -0.1 : 0.0;
   const dist =
     exerciseId === 'pullup'
       ? 4.25
@@ -121,15 +126,17 @@ function getCameraPresetVectors(
       ? 3.95
       : exerciseId === 'bench'
       ? 2.68
+      : exerciseId === 'crunch'
+      ? 2.38
       : 3.15;
 
   switch (preset) {
     case 'hero':
       return {
         pos: [
-          targetX + dist * (exerciseId === 'bench' ? -0.46 : 0.64),
-          targetY + (exerciseId === 'bench' ? 0.78 : 0.32),
-          dist * (exerciseId === 'bench' ? 0.82 : 0.72),
+          targetX + dist * (isSupine ? -0.44 : 0.64),
+          targetY + (exerciseId === 'crunch' ? 0.68 : exerciseId === 'bench' ? 0.78 : 0.32),
+          dist * (isSupine ? 0.84 : 0.72),
         ],
         target: [targetX, targetY, 0],
       };
@@ -173,6 +180,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   ghostDeltaSummary,
   customPose,
   onJointDrag,
+  onFrontalWidthDrag,
+  isWide = false,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [activePreset, setActivePreset] = useState<CameraPresetId>('hero');
@@ -197,6 +206,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     onHighlightMuscle,
     customPose,
     onJointDrag,
+    onFrontalWidthDrag,
   });
   stateRef.current = {
     exerciseId,
@@ -213,6 +223,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     onHighlightMuscle,
     customPose,
     onJointDrag,
+    onFrontalWidthDrag,
   };
 
   // Camera transition target ref (null = free user orbit)
@@ -502,6 +513,61 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
     deadliftBlocksGroup.add(blockL, blockR);
     apparatusGroup.add(deadliftBlocksGroup);
 
+    // Crunch Floor Exercise Mat & Optional Chest/Overhead Weight Plate Sub-Group
+    const matMat = new THREE.MeshStandardMaterial({
+      color: '#1E3A5F',
+      roughness: 0.84,
+      metalness: 0.04,
+    });
+    const matTrimMat = new THREE.MeshStandardMaterial({
+      color: '#334155',
+      roughness: 0.72,
+      metalness: 0.08,
+    });
+    const crunchMatGroup = new THREE.Group();
+    const crunchMatPad = new THREE.Mesh(appBoxGeo, matMat);
+    crunchMatPad.scale.set(1.88, 0.02, 0.74);
+    crunchMatPad.position.set(-0.1, 0.01, 0);
+    crunchMatPad.receiveShadow = true;
+    crunchMatGroup.add(crunchMatPad);
+
+    const matRailFront = new THREE.Mesh(appBoxGeo, matTrimMat);
+    matRailFront.scale.set(1.9, 0.021, 0.018);
+    matRailFront.position.set(-0.1, 0.0105, 0.37);
+    crunchMatGroup.add(matRailFront);
+
+    const matRailBack = new THREE.Mesh(appBoxGeo, matTrimMat);
+    matRailBack.scale.set(1.9, 0.021, 0.018);
+    matRailBack.position.set(-0.1, 0.0105, -0.37);
+    crunchMatGroup.add(matRailBack);
+
+    const crunchPlateGroup = new THREE.Group();
+    const crunchPlateDisc = new THREE.Mesh(appCylGeo, modifierMat);
+    crunchPlateDisc.castShadow = true;
+    const crunchPlateHub = new THREE.Mesh(appCylGeo, steelMat);
+    crunchPlateGroup.add(crunchPlateDisc, crunchPlateHub);
+    crunchPlateGroup.visible = false;
+    crunchMatGroup.add(crunchPlateGroup);
+    crunchMatGroup.visible = false;
+    apparatusGroup.add(crunchMatGroup);
+
+    // Pre-allocated scratch vectors for zero-GC Crunch plate orientation & skull-clearance guard
+    const _plateMid = new THREE.Vector3();
+    const _plateTorso = new THREE.Vector3();
+    const _plateForearm = new THREE.Vector3();
+    const _plateArmNormal = new THREE.Vector3();
+    const _plateHeadAxis = new THREE.Vector3();
+    const _plateHeadAnt = new THREE.Vector3();
+    const _plateHeadNorm = new THREE.Vector3();
+    const _plateSkullCenter = new THREE.Vector3();
+    const _plateD = new THREE.Vector3();
+    const _plateInPlane = new THREE.Vector3();
+    const _platePush = new THREE.Vector3();
+    const _plateNormal = new THREE.Vector3();
+    const _plateUp = new THREE.Vector3(0, 1, 0);
+    const _plateZ = new THREE.Vector3(0, 0, 1);
+    const _plateQuat = new THREE.Quaternion();
+
     // 3D Bar Trajectory Lines (Primary Blue & Ghost Amber)
     const trajSamples = 48;
     const primaryTrajGeo = new THREE.BufferGeometry();
@@ -730,7 +796,17 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       createHandleNode(
         'bar',
         (p) => _vTmp.set(p.barCenter.x, p.barCenter.y, p.barCenter.z),
-        (ex) => ex !== 'pullup'
+        (ex) => ex !== 'pullup' && ex !== 'crunch'
+      ),
+      createHandleNode(
+        'wrist',
+        (p) => _vTmp.set(p.wrists.right.x, p.wrists.right.y, p.wrists.right.z),
+        (ex) => ex === 'crunch'
+      ),
+      createHandleNode(
+        'wrist',
+        (p) => _vTmp.set(p.wrists.left.x, p.wrists.left.y, p.wrists.left.z),
+        (ex) => ex === 'crunch'
       ),
       createHandleNode(
         'ankle',
@@ -811,6 +887,10 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       if (activeDrag) {
         if (handleRaycaster.ray.intersectPlane(activeDrag.dragPlane, _planeHit)) {
           _planeHit.add(activeDrag.grabOffset);
+          if (activeDrag.jointId === 'wrist' && stateRef.current.exerciseId === 'pullup') {
+            stateRef.current.onFrontalWidthDrag?.('grip', Math.abs(_planeHit.z * 100) * 2);
+            return;
+          }
           const targetSagCm = {
             x: _planeHit.x * 100,
             y: _planeHit.y * 100,
@@ -996,7 +1076,12 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
           }
         : undefined;
       const pose = solvePose3D(s.exerciseId, s.anthro, s.settings, s.progress, customArg);
-      contactShadow.position.x = s.exerciseId === 'bench' ? -0.32 : pose.pelvisCenter.x * 0.5;
+      contactShadow.position.x =
+        s.exerciseId === 'bench'
+          ? -0.32
+          : s.exerciseId === 'crunch'
+          ? -0.1
+          : pose.pelvisCenter.x * 0.5;
 
       // Position & highlight 3D interactive joint handles
       const activeJId = activeDrag?.jointId ?? hoveredJointLocal;
@@ -1097,6 +1182,204 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         blockR.position.set(pose.barCenter.x, bH / 2, pZ);
       }
 
+      crunchMatGroup.visible = s.exerciseId === 'crunch';
+      if (s.exerciseId === 'crunch') {
+        const addedKg = s.settings.crunchAddedKg || 0;
+        crunchPlateGroup.visible = addedKg > 0;
+        if (addedKg > 0) {
+          const { radiusCm, thicknessCm } = getCrunchPlateDimensionsCm(addedKg);
+          const r = radiusCm * 0.01;
+          const thick = thicknessCm * 0.01;
+          const ht = thick * 0.5;
+          crunchPlateDisc.scale.set(r, thick, r);
+          crunchPlateHub.scale.set(r * 0.28, thick * 1.18, r * 0.28);
+
+          _plateMid.addVectors(pose.wrists.left, pose.wrists.right).multiplyScalar(0.5);
+          _plateTorso.subVectors(pose.neckBase, pose.pelvisCenter);
+          if (_plateTorso.lengthSq() < 1e-6) _plateTorso.set(1, 0, 0);
+          _plateTorso.normalize();
+          // Anterior torso normal in supine Crunch points up (+Y) and slightly toward -X as torso curls
+          _plateNormal.crossVectors(_plateZ, _plateTorso).normalize();
+          if (_plateNormal.y < 0) _plateNormal.negate();
+
+          // Exact 3D neck->head axis and anterior head normal
+          _plateHeadAxis.subVectors(pose.head, pose.neckBase);
+          if (_plateHeadAxis.lengthSq() < 1e-6) _plateHeadAxis.copy(_plateTorso);
+          else _plateHeadAxis.normalize();
+          _plateHeadAnt.crossVectors(_plateZ, _plateHeadAxis).normalize();
+          if (_plateHeadAnt.y < 0) _plateHeadAnt.negate();
+          // Behind-the-head (Nuca) cradle normal: tilted 18° anteriorly from head axis
+          _plateHeadNorm
+            .copy(_plateHeadAxis)
+            .multiplyScalar(Math.cos((18 * Math.PI) / 180))
+            .addScaledVector(_plateHeadAnt, Math.sin((18 * Math.PI) / 180))
+            .normalize();
+
+          // Average forearm direction (elbow -> wrist) to seat the plate cleanly between the palms
+          _plateForearm.set(
+            pose.wrists.left.x - pose.elbows.left.x + (pose.wrists.right.x - pose.elbows.right.x),
+            pose.wrists.left.y - pose.elbows.left.y + (pose.wrists.right.y - pose.elbows.right.y),
+            pose.wrists.left.z - pose.elbows.left.z + (pose.wrists.right.z - pose.elbows.right.z)
+          );
+          if (_plateForearm.lengthSq() < 1e-6) _plateForearm.copy(_plateTorso);
+          else _plateForearm.normalize();
+          _plateArmNormal.crossVectors(_plateZ, _plateForearm).normalize();
+          if (_plateArmNormal.y < 0) _plateArmNormal.negate();
+
+          // Determine regime smoothly: chest rest vs behind-head (Nuca) cradle vs extended overhead
+          const distFromChest = Math.hypot(
+            _plateMid.x - pose.thoraxCenter.x,
+            _plateMid.y - pose.thoraxCenter.y
+          );
+          const relMidX = _plateMid.x - pose.neckBase.x;
+          const relMidY = _plateMid.y - pose.neckBase.y;
+          const sMid = relMidX * _plateHeadAxis.x + relMidY * _plateHeadAxis.y;
+          const aMid = relMidX * _plateHeadAnt.x + relMidY * _plateHeadAnt.y;
+
+          let chestW = 1 - THREE.MathUtils.clamp((distFromChest - 0.2) / 0.12, 0, 1);
+          let nucaW = 0;
+          let overheadW = 0;
+          if (s.settings.crunchArmPos === 'head' && !s.customPose) {
+            chestW = 0;
+            nucaW = 1;
+            overheadW = 0;
+          } else if (s.settings.crunchArmPos === 'chest' && !s.customPose) {
+            chestW = 1;
+            nucaW = 0;
+            overheadW = 0;
+          } else {
+            const nucaZone =
+              THREE.MathUtils.clamp((sMid - 0.22) / 0.08, 0, 1) *
+              (1 - THREE.MathUtils.clamp((sMid - 0.43) / 0.08, 0, 1)) *
+              (1 - THREE.MathUtils.clamp((aMid - 0.22) / 0.1, 0, 1));
+            nucaW = (1 - chestW) * nucaZone;
+            overheadW = (1 - chestW) * (1 - nucaZone);
+          }
+
+          _plateNormal
+            .multiplyScalar(chestW)
+            .addScaledVector(_plateHeadNorm, nucaW)
+            .addScaledVector(_plateArmNormal, overheadW);
+          if (_plateNormal.lengthSq() < 1e-6) _plateNormal.copy(_plateHeadNorm);
+          else _plateNormal.normalize();
+
+          const chestOffset = 0.036 * chestW;
+          const palmShift = 0.015 * chestW + 0.012 * nucaW + 0.068 * overheadW;
+          crunchPlateGroup.position
+            .copy(_plateMid)
+            .addScaledVector(_plateForearm, palmShift)
+            .addScaledVector(_plateNormal, chestOffset);
+
+          // Universal 3D solid-disc vs full-body (skull, neck/throat, thorax/abdomen, thighs, mat) non-penetration guard
+          const hScale = THREE.MathUtils.clamp((s.anthro.heightCm || 176) / 168, 0.88, 1.2);
+          const chestScale = THREE.MathUtils.clamp((s.anthro.chestDepthCm || 22) / 22.0, 0.82, 1.32);
+          const massScale = THREE.MathUtils.clamp(
+            Math.pow(Math.max(45, s.anthro.bodyWeightKg || 78) / 72, 0.28),
+            0.88,
+            1.22
+          );
+          _plateSkullCenter
+            .copy(pose.neckBase)
+            .addScaledVector(_plateHeadAxis, 0.212 * hScale);
+
+          const pushDiscOutOfSphere = (cx: number, cy: number, cz: number, minClear: number) => {
+            _plateD.set(
+              cx - crunchPlateGroup.position.x,
+              cy - crunchPlateGroup.position.y,
+              cz - crunchPlateGroup.position.z
+            );
+            const dN = _plateD.dot(_plateNormal);
+            _plateInPlane.copy(_plateD).addScaledVector(_plateNormal, -dN);
+            const dR = _plateInPlane.length();
+            const cN = THREE.MathUtils.clamp(dN, -ht, ht);
+            const cR = Math.min(dR, r);
+
+            _platePush.copy(_plateD).addScaledVector(_plateNormal, -cN);
+            if (dR > 1e-5) {
+              _platePush.addScaledVector(_plateInPlane, -cR / dR);
+            }
+            const dist = _platePush.length();
+            if (dist < minClear) {
+              if (dist > 1e-4) {
+                crunchPlateGroup.position.addScaledVector(
+                  _platePush,
+                  -(minClear - dist) / dist
+                );
+              } else {
+                const pushSign = dN >= 0 ? -1 : 1;
+                crunchPlateGroup.position.addScaledVector(
+                  _plateNormal,
+                  pushSign * (minClear + ht - Math.abs(dN))
+                );
+              }
+            }
+          };
+
+          const minSkullClear = 0.114 * hScale + 0.010;
+          const neckClear = 0.070 * hScale + 0.008;
+          for (let pass = 0; pass < 3; pass++) {
+            // 1. Cranium
+            pushDiscOutOfSphere(
+              _plateSkullCenter.x,
+              _plateSkullCenter.y,
+              _plateSkullCenter.z,
+              minSkullClear
+            );
+            // 2. Neck / throat (3 spheres along neckBase -> skullCenter)
+            for (let i = 1; i <= 3; i++) {
+              const t = i / 4;
+              pushDiscOutOfSphere(
+                THREE.MathUtils.lerp(pose.neckBase.x, _plateSkullCenter.x, t),
+                THREE.MathUtils.lerp(pose.neckBase.y, _plateSkullCenter.y, t),
+                THREE.MathUtils.lerp(pose.neckBase.z, _plateSkullCenter.z, t),
+                neckClear
+              );
+            }
+            // 3. Pelvis / abdomen / ribcage / sternum (5 spheres along pelvisCenter -> neckBase)
+            for (let i = 0; i <= 4; i++) {
+              const t = i / 4;
+              const u = THREE.MathUtils.clamp((t - 0.15) / 0.57, 0, 1);
+              const su = u * u * (3 - 2 * u);
+              const bodyClear = THREE.MathUtils.lerp(0.096 * massScale, 0.112 * chestScale, su);
+              pushDiscOutOfSphere(
+                THREE.MathUtils.lerp(pose.pelvisCenter.x, pose.neckBase.x, t),
+                THREE.MathUtils.lerp(pose.pelvisCenter.y, pose.neckBase.y, t),
+                THREE.MathUtils.lerp(pose.pelvisCenter.z, pose.neckBase.z, t),
+                bodyClear
+              );
+            }
+            // 4. Left & right thighs (3 spheres each)
+            for (let i = 1; i <= 3; i++) {
+              const t = i / 3;
+              const thighClear = THREE.MathUtils.lerp(0.088 * massScale, 0.062, t);
+              pushDiscOutOfSphere(
+                THREE.MathUtils.lerp(pose.hips.left.x, pose.knees.left.x, t),
+                THREE.MathUtils.lerp(pose.hips.left.y, pose.knees.left.y, t),
+                THREE.MathUtils.lerp(pose.hips.left.z, pose.knees.left.z, t),
+                thighClear
+              );
+              pushDiscOutOfSphere(
+                THREE.MathUtils.lerp(pose.hips.right.x, pose.knees.right.x, t),
+                THREE.MathUtils.lerp(pose.hips.right.y, pose.knees.right.y, t),
+                THREE.MathUtils.lerp(pose.hips.right.z, pose.knees.right.z, t),
+                thighClear
+              );
+            }
+            // 5. Floor-mat non-penetration guard for the lowest rim of the tilted disc
+            const downReach =
+              r * Math.sqrt(Math.max(0, 1 - _plateNormal.y * _plateNormal.y)) +
+              ht * Math.abs(_plateNormal.y);
+            const minPlateCenterY = 0.028 + downReach;
+            if (crunchPlateGroup.position.y < minPlateCenterY) {
+              crunchPlateGroup.position.y = minPlateCenterY;
+            }
+          }
+
+          _plateQuat.setFromUnitVectors(_plateUp, _plateNormal);
+          crunchPlateGroup.quaternion.copy(_plateQuat);
+        }
+      }
+
       // Update 3D bar trajectory lines only when parameters change
       const trajKey = JSON.stringify([s.exerciseId, s.anthro, s.settings, s.ghostSettings]);
       if (trajKey !== lastTrajKey) {
@@ -1115,14 +1398,14 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         const comX = pose.com.x;
         const comY = pose.com.y;
         const driftCm = Math.abs(pose.frame.com.x);
-        const statusColor =
-          s.exerciseId === 'bench'
-            ? _colBalanced
-            : driftCm <= 5.5
-            ? _colBalanced
-            : driftCm <= 9.5
-            ? _colCaution
-            : _colHigh;
+        const isSupineEx = s.exerciseId === 'bench' || s.exerciseId === 'crunch';
+        const statusColor = isSupineEx
+          ? _colBalanced
+          : driftCm <= 5.5
+          ? _colBalanced
+          : driftCm <= 9.5
+          ? _colCaution
+          : _colHigh;
 
         comCoreMat.color.copy(statusColor);
         comCoreMat.emissive.copy(statusColor);
@@ -1131,16 +1414,15 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
         comPlumbMat.color.copy(statusColor);
 
         // Place CoM marker slightly offset in +Z (0.28 m) on side plane so it stays crisp and unobstructed
-        const overlayZ = s.exerciseId === 'bench' ? 0.34 : 0.28;
+        const overlayZ = isSupineEx ? 0.34 : 0.28;
         comSphere.position.set(comX, comY, overlayZ);
         comHalo.position.set(comX, comY, overlayZ);
 
-        // Vertical plumb line & floor target ring (not applicable to supine bench press)
-        const isBench = s.exerciseId === 'bench';
-        comPlumbShaft.visible = !isBench;
-        comFloorRing.visible = !isBench;
-        comFloorDot.visible = !isBench;
-        if (!isBench) {
+        // Vertical plumb line & floor target ring (not applicable to supine exercises)
+        comPlumbShaft.visible = !isSupineEx;
+        comFloorRing.visible = !isSupineEx;
+        comFloorDot.visible = !isSupineEx;
+        if (!isSupineEx) {
           // In pull-up connects CoM up to overhead bar (2.60 m) AND down to floor
           const plumbTopY = s.exerciseId === 'pullup' ? 2.6 : comY;
           const plumbBotY = 0.008;
@@ -1152,8 +1434,16 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
           comFloorDot.position.set(comX, 0.008, 0);
         }
 
-        // Lever-arm horizontal bars between active load line (barX or wristX) and key joints
-        const loadLineX = s.exerciseId === 'pullup' ? 0 : pose.barCenter.x;
+        // Lever-arm horizontal bars between active load line (barX or upper-body CoM in Crunch) and key joints
+        const crunchT12X = THREE.MathUtils.lerp(pose.pelvisCenter.x, pose.neckBase.x, 0.26);
+        const crunchSpineArmM =
+          (pose.frame.torques.find((t) => t.id === 'spine')?.momentArmCm ?? 22) * 0.01;
+        const loadLineX =
+          s.exerciseId === 'pullup'
+            ? 0
+            : s.exerciseId === 'crunch'
+            ? crunchT12X + crunchSpineArmM
+            : pose.barCenter.x;
         const updateLeverBar = (idx: number, jointX: number, jointY: number, active: boolean) => {
           const span = Math.abs(loadLineX - jointX);
           const vis = active && span > 0.015;
@@ -1175,6 +1465,11 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
           updateLeverBar(0, pose.pelvisCenter.x, pose.pelvisCenter.y, true); // Hip (Emerald)
           updateLeverBar(1, pose.knees.right.x, pose.knees.right.y, true); // Knee (Blue)
           updateLeverBar(2, l5X, l5Y, true); // Lumbar L5/S1 (Amber)
+        } else if (s.exerciseId === 'crunch') {
+          const t12Y = THREE.MathUtils.lerp(pose.pelvisCenter.y, pose.neckBase.y, 0.26);
+          updateLeverBar(0, pose.pelvisCenter.x, pose.pelvisCenter.y, true); // Hip / Pelvis (Emerald)
+          updateLeverBar(1, 0, 0, false);
+          updateLeverBar(2, crunchT12X, t12Y, true); // Spine T12/L1 (Amber)
         } else {
           updateLeverBar(0, pose.neckBase.x, pose.neckBase.y, true); // Shoulder (Emerald)
           updateLeverBar(1, pose.elbows.right.x, pose.elbows.right.y, true); // Elbow (Blue)
@@ -1245,6 +1540,8 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       steelMat.dispose();
       padMat.dispose();
       modifierMat.dispose();
+      matMat.dispose();
+      matTrimMat.dispose();
       appBoxGeo.dispose();
       appCylGeo.dispose();
       floorGeo.dispose();
@@ -1302,7 +1599,11 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   };
 
   return (
-    <div className="relative w-full h-[540px] lg:h-[580px] bg-[#F1F5F9] overflow-hidden select-none">
+    <div
+      className={`relative w-full ${
+        isWide ? 'h-[580px] lg:h-[660px]' : 'h-[540px] lg:h-[580px]'
+      } bg-[#F1F5F9] overflow-hidden select-none`}
+    >
       {/* Dedicated Isolated WebGL Canvas Mount */}
       <div
         ref={mountRef}
@@ -1324,7 +1625,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
 
       {atlasStatus === 'error' && (
         <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#F1F5F9]/95 text-red-700 text-xs font-medium px-6 text-center">
-          Impossibile caricare il modello anatomico 3D. Ricarica la pagina o seleziona la vista 2D.
+          Impossibile caricare il modello anatomico 3D. Ricarica la pagina per riprovare.
         </div>
       )}
 
@@ -1349,6 +1650,13 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
                 <Crosshair className="w-3 h-3 text-emerald-600 shrink-0" aria-hidden="true" />
                 {exerciseId === 'bench' ? (
                   <span className="font-medium text-emerald-700">Panca Stabile</span>
+                ) : exerciseId === 'crunch' ? (
+                  <span className="font-mono tabular-nums text-emerald-700 font-medium">
+                    Colonna{' '}
+                    {livePose.frame.spineFlexionDeg !== undefined
+                      ? `${livePose.frame.spineFlexionDeg >= 0 ? '+' : ''}${livePose.frame.spineFlexionDeg.toFixed(0)}°`
+                      : '0°'}
+                  </span>
                 ) : (
                   <span className="font-mono tabular-nums text-slate-700">
                     CoM {livePose.frame.com.x >= 0 ? '+' : ''}
@@ -1443,8 +1751,13 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
             {showCoM && livePose.frame.torques.length > 0 && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-slate-600">
                 {livePose.frame.torques.map((tq) => {
+                  const firstWord = tq.label.split(' ')[0];
                   const shortJoint =
-                    tq.label.split(' ')[0] === 'Lombare' ? 'L5/S1' : tq.label.split(' ')[0];
+                    firstWord === 'Lombare'
+                      ? 'L5/S1'
+                      : firstWord === 'Colonna'
+                      ? 'T12/L1'
+                      : firstWord;
                   return (
                     <span key={tq.id} className="inline-flex items-center gap-1 whitespace-nowrap">
                       <span
@@ -1464,20 +1777,31 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
             {showMuscles && (
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-600 pt-0.5 border-t border-slate-200/60">
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0" aria-hidden="true" />
+                  <span
+                    className="w-3.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: 'linear-gradient(90deg, #FCA5A5 0%, #DC2626 50%, #6B0812 100%)' }}
+                    aria-hidden="true"
+                  />
                   Protagonisti
                 </span>
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-[#F57612] shrink-0" aria-hidden="true" />
+                  <span
+                    className="w-3.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: 'linear-gradient(90deg, #FDE08A 0%, #EA580C 50%, #7C2D12 100%)' }}
+                    aria-hidden="true"
+                  />
                   Sinergici
                 </span>
                 <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-[#0284C7] shrink-0" aria-hidden="true" />
+                  <span
+                    className="w-3.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: 'linear-gradient(90deg, #BAE6FD 0%, #0284C7 50%, #0C3B5E 100%)' }}
+                    aria-hidden="true"
+                  />
                   Stabilizzatori
                 </span>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                  <span className="w-2 h-2 rounded-full bg-[#78716C] shrink-0" aria-hidden="true" />
-                  Inattivi
+                <span className="inline-flex items-center gap-1 whitespace-nowrap text-slate-500">
+                  Chiaro = basso · Scuro = picco leva
                 </span>
               </div>
             )}

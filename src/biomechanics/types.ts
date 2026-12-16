@@ -10,7 +10,7 @@ export interface Anthropometrics {
   chestDepthCm: number;
 }
 
-export type ExerciseId = 'squat' | 'bench' | 'deadlift' | 'ohp' | 'pullup';
+export type ExerciseId = 'squat' | 'bench' | 'deadlift' | 'ohp' | 'pullup' | 'crunch';
 
 export type SquatDepth = 'half' | 'parallel' | 'deep';
 export type SquatBarPosition = 'high' | 'low';
@@ -18,6 +18,7 @@ export type BenchGrip = 'narrow' | 'medium' | 'wide';
 export type BenchArch = 'flat' | 'moderate' | 'high';
 export type DeadliftStyle = 'conventional' | 'sumo';
 export type PullupGrip = 'narrow' | 'shoulder' | 'wide';
+export type CrunchArmPosition = 'chest' | 'head' | 'overhead';
 
 export type TechnicalFaultId =
   | 'none'
@@ -30,7 +31,9 @@ export type TechnicalFaultId =
   | 'lumbar_hyperext'
   | 'bar_forward'
   | 'neck_poke'
-  | 'kipping_swing';
+  | 'kipping_swing'
+  | 'neck_pull'
+  | 'hip_flexor_situp';
 
 export interface JointStressAlert {
   jointLabel: string;
@@ -65,11 +68,15 @@ export interface ExerciseSettings {
   footAngleDeg: number; // foot rotation: -15° (intrarotazione) to +45° (extrarotazione)
   hipMobilityDeg: number; // max hip flexion ROM before posterior pelvic compensation (85 - 135 deg)
   shoulderMobilityDeg: number; // max overhead shoulder elevation ROM (145 - 185 deg)
+  spineMobilityDeg: number; // segmental thoracolumbar spine flexion/extension ROM (20 - 65 deg)
   ankleAsymmetryDeg: number; // L/R ankle mobility delta: -12° (SX rigida) .. +12° (DX rigida)
   unilateralBiasPct: number; // L/R drive bias: -25% (SX) .. +25% (DX)
   technicalFault: TechnicalFaultId;
   barbellLoadKg: number; // external barbell load in kg (20 - 300)
   pullupAddedKg: number; // added dip-belt weight in kg (0 - 60)
+  crunchArmPos: CrunchArmPosition; // arm lever position in Crunch (chest / head / overhead)
+  crunchAddedKg: number; // optional plate load held in Crunch (0 - 25 kg)
+  crunchStanceWidthCm: number; // foot stance width in Crunch (20 - 56 cm)
 }
 
 export interface Point2D {
@@ -116,7 +123,9 @@ export interface KinematicFrame {
   phaseLabel: string;
   barPosition: Point2D;
   com: Point2D; // System Center of Mass (Body + Load) in sagittal cm
-  lumbarCurveOffsetCm?: number; // +cm posterior rounding (kyphosis/butt-wink), -cm anterior hyperextension
+  lumbarCurveOffsetCm?: number; // +cm posterior rounding (kyphosis/butt-wink/flexion), -cm anterior extension/arch
+  thoracicCurveOffsetCm?: number; // +cm upper thoracic flexion/curl, -cm thoracic extension/proud chest
+  spineFlexionDeg?: number; // signed segmental spinal flexion (+ flexion/curl, - extension/arch)
   jointStress?: JointStressAlert | null;
   compensation?: BilateralCompensation | null;
   joints: {
@@ -135,6 +144,7 @@ export interface KinematicFrame {
   metrics: {
     barHeightCm: number;
     torsoLeanDeg?: number;
+    spineFlexionDeg?: number;
     kneeAngleDeg?: number;
     hipAngleDeg?: number;
     ankleAngleDeg?: number;
@@ -169,6 +179,8 @@ export interface FrontalFrame {
 export interface DynamicLoadSummary {
   effectiveLoadKg: number;
   mechanicalWorkJ: number;
+  externalWorkJ: number;
+  bodyWorkJ: number;
   stickingPointProgress: number;
   stickingPointBarCm: number;
   peakTorques: {

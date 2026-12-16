@@ -53,11 +53,15 @@ export const DEFAULT_SETTINGS: ExerciseSettings = {
   footAngleDeg: 18,
   hipMobilityDeg: 125,
   shoulderMobilityDeg: 180,
+  spineMobilityDeg: 45,
   ankleAsymmetryDeg: 0,
   unilateralBiasPct: 0,
   technicalFault: 'none',
   barbellLoadKg: 100,
   pullupAddedKg: 0,
+  crunchArmPos: 'chest',
+  crunchAddedKg: 0,
+  crunchStanceWidthCm: 34,
 };
 
 export function computeBilateralCompensation(
@@ -179,6 +183,17 @@ export function computeBilateralCompensation(
           : `Spinta asimmetrica (+${Math.abs(biasPct)}% SX): ritardo braccio DX e compenso deltoide/cuffia`
       );
     }
+  } else if (exerciseId === 'crunch') {
+    // Supine crunch: lateral bias shifts upper trunk slightly toward dominant oblique side
+    pelvisShiftZCm = clamp(-biasNorm * 1.4 * depthFactor, -2.0, 2.0);
+    torsoCounterShiftZCm = clamp(-biasNorm * 3.2 * depthFactor, -4.0, 4.0);
+    if (Math.abs(biasPct) >= 8) {
+      notes.push(
+        biasPct > 0
+          ? `Flessione asimmetrica (+${biasPct}% DX): maggiore reclutamento obliquo destro e lieve deviazione toracica`
+          : `Flessione asimmetrica (+${Math.abs(biasPct)}% SX): maggiore reclutamento obliquo sinistro e lieve deviazione toracica`
+      );
+    }
   } else {
     // Pull-up
     pelvisShiftZCm = clamp(biasNorm * 5.6 * (0.3 + 0.7 * depthFactor), -6.2, 6.2);
@@ -241,6 +256,11 @@ export const EXERCISE_FAULTS: Record<ExerciseId, ExerciseFaultOption[]> = {
     { id: 'none', label: 'Forma Corretta', shortLabel: 'Corretta' },
     { id: 'neck_poke', label: 'Spalle Chiuse / Collo Avanti', shortLabel: 'Spalle Chiuse' },
     { id: 'kipping_swing', label: 'Oscillazione / Kipping', shortLabel: 'Oscillazione' },
+  ],
+  crunch: [
+    { id: 'none', label: 'Forma Corretta', shortLabel: 'Corretta' },
+    { id: 'neck_pull', label: 'Trazione Cervicale', shortLabel: 'Collo' },
+    { id: 'hip_flexor_situp', label: 'Sit-Up Rigido (Ileopsoas)', shortLabel: 'Sit-Up' },
   ],
 };
 
@@ -320,7 +340,422 @@ export function getEffectiveGripWidthCm(
         34,
         88
       );
+    case 'crunch': {
+      const addedKg = clamp(settings.crunchAddedKg ?? 0, 0, 25);
+      if (addedKg > 0) {
+        const { radiusCm } = getCrunchPlateDimensionsCm(addedKg);
+        if (settings.crunchArmPos === 'head') return clamp(radiusCm * 2 + 2.4, 24, 40);
+        if (settings.crunchArmPos === 'overhead') return clamp(radiusCm * 2 + 2.4, 24, 42);
+        return clamp(radiusCm * 2 + 1.6, 22, 38);
+      }
+      if (settings.crunchArmPos === 'head') return 27;
+      if (settings.crunchArmPos === 'overhead') return clamp(sw * 0.9, 30, 44);
+      return 18;
+    }
   }
+}
+
+/**
+ * Shared Crunch weight-plate geometry (in cm) consumed by kinematics, interactive IK,
+ * 3D Three.js plate mesh, and 2D sagittal renderer as a single source of truth.
+ */
+export function getCrunchPlateDimensionsCm(addedKg: number): {
+  radiusCm: number;
+  thicknessCm: number;
+} {
+  const kg = clamp(addedKg || 0, 0, 25);
+  if (kg <= 0) return { radiusCm: 0, thicknessCm: 0 };
+  return {
+    radiusCm: 9.5 + Math.min(8.5, kg * 0.34),
+    thicknessCm: 2.2 + Math.min(2.4, kg * 0.1),
+  };
+}
+
+/**
+ * Computes Crunch 'head' (Nuca) wrist/hand target in sagittal cm:
+ * - Bodyweight (0 kg): fingertips rest beside the ears/occiput (hands sit laterally outside the skull at ±13.5 cm).
+ * - Weighted (> 0 kg): weight plate is cradled cleanly behind the skull crown (normal tilted 18° toward face/ceiling),
+ *   strictly clearing both the 3D BodyParts3D cranium volume and the floor mat at every curl angle and plate weight.
+ */
+export function computeCrunchHeadWrist(
+  shoulder: Point2D,
+  head: Point2D,
+  headAngleRad: number,
+  heightCm: number,
+  addedKg: number,
+  matTopY: number,
+  isNeckPullFault: boolean
+): Point2D {
+  const hDirX = Math.cos(headAngleRad);
+  const hDirY = Math.sin(headAngleRad);
+  const hAntX = -hDirY;
+  const hAntY = hDirX;
+
+  if (addedKg <= 0) {
+    if (isNeckPullFault) {
+      return {
+        x: head.x - 3.6 * hDirX - 1.8 * hAntX,
+        y: Math.max(matTopY + 5.5, head.y - 3.6 * hDirY - 1.8 * hAntY),
+      };
+    }
+    return {
+      x: head.x - 1.8 * hDirX + 1.8 * hAntX,
+      y: Math.max(matTopY + 6.5, head.y - 1.8 * hDirY + 1.8 * hAntY),
+    };
+  }
+
+  // Exact BodyParts3D cranium extent along NECK_HEAD axis (matches anatomyAtlas3d.ts heightScale)
+  const hScale = clamp((heightCm || 176) / 168, 0.88, 1.2);
+  const sCrown = 31.8 * hScale;
+  const { radiusCm, thicknessCm } = getCrunchPlateDimensionsCm(addedKg);
+
+  // Plate cradles behind the crown with its normal tilted 18° anteriorly from headDir
+  const tiltRad = 18 * DEG_TO_RAD;
+  const plateNormRad = headAngleRad + tiltRad;
+  const sCenter = sCrown + thicknessCm * 0.5 + 3.4;
+  const aBase = isNeckPullFault ? 1.5 : 2.8;
+
+  let wx = shoulder.x + sCenter * hDirX + aBase * hAntX;
+  let wy = shoulder.y + sCenter * hDirY + aBase * hAntY;
+
+  // Ensure the lowest rim of the tilted plate clears the exercise mat cleanly
+  const downReach =
+    radiusCm * Math.abs(Math.cos(plateNormRad)) +
+    thicknessCm * 0.5 * Math.abs(Math.sin(plateNormRad));
+  const minPlateY = matTopY + 1.6 + downReach;
+  if (wy < minPlateY) {
+    const liftY = minPlateY - wy;
+    if (hAntY > 0.45) {
+      const deltaA = liftY / hAntY;
+      wx += deltaA * hAntX;
+      wy += deltaA * hAntY;
+    } else {
+      wy = minPlateY;
+    }
+  }
+  return { x: wx, y: wy };
+}
+
+/**
+ * Single source of truth for the true 3D BodyParts3D cranium center, cranium radius,
+ * and cervical neck capsule along the shoulder -> head axis (matches anatomyAtlas3d.ts).
+ */
+export function getTrueSkullAndNeckCm(
+  shoulder: Point2D,
+  head: Point2D,
+  heightCm: number
+): {
+  hScale: number;
+  hDir: Point2D;
+  skullCenter: Point2D;
+  skullRadiusCm: number;
+  neckRadiusCm: number;
+} {
+  const hScale = clamp((heightCm || 176) / 168, 0.88, 1.2);
+  const hDx = head.x - shoulder.x;
+  const hDy = head.y - shoulder.y;
+  const hLen = Math.max(1e-3, Math.hypot(hDx, hDy));
+  const hDir: Point2D = { x: hDx / hLen, y: hDy / hLen };
+  return {
+    hScale,
+    hDir,
+    skullCenter: {
+      x: shoulder.x + 21.2 * hScale * hDir.x,
+      y: shoulder.y + 21.2 * hScale * hDir.y,
+    },
+    skullRadiusCm: 10.6 * hScale,
+    neckRadiusCm: 6.4 * hScale,
+  };
+}
+
+/**
+ * Shared sagittal Crunch weight-plate normal vector used identically by kinematics,
+ * interactive IK collision avoidance, and the 3D Three.js plate mesh.
+ */
+export function getCrunchPlateNormal2D(
+  hip: Point2D,
+  shoulder: Point2D,
+  head: Point2D,
+  elbow: Point2D | null,
+  wrist: Point2D,
+  armPos: 'chest' | 'head' | 'overhead',
+  isManualPose: boolean
+): { normal: Point2D; chestW: number; nucaW: number; overheadW: number } {
+  const tDx = shoulder.x - hip.x;
+  const tDy = shoulder.y - hip.y;
+  const tLen = Math.max(1e-3, Math.hypot(tDx, tDy));
+  const torsoDirX = tDx / tLen;
+  const torsoDirY = tDy / tLen;
+  let torsoNormX = -torsoDirY;
+  let torsoNormY = torsoDirX;
+  if (torsoNormY < 0) {
+    torsoNormX = -torsoNormX;
+    torsoNormY = -torsoNormY;
+  }
+
+  const hDx = head.x - shoulder.x;
+  const hDy = head.y - shoulder.y;
+  const hLen = Math.max(1e-3, Math.hypot(hDx, hDy));
+  const headDirX = hDx / hLen;
+  const headDirY = hDy / hLen;
+  let headAntX = -headDirY;
+  let headAntY = headDirX;
+  if (headAntY < 0) {
+    headAntX = -headAntX;
+    headAntY = -headAntY;
+  }
+  const tilt18 = 18 * DEG_TO_RAD;
+  const headNormX = headDirX * Math.cos(tilt18) + headAntX * Math.sin(tilt18);
+  const headNormY = headDirY * Math.cos(tilt18) + headAntY * Math.sin(tilt18);
+
+  let armNormX = torsoNormX;
+  let armNormY = torsoNormY;
+  if (elbow) {
+    const fDx = wrist.x - elbow.x;
+    const fDy = wrist.y - elbow.y;
+    const fLen = Math.hypot(fDx, fDy);
+    if (fLen > 1e-2) {
+      armNormX = -fDy / fLen;
+      armNormY = fDx / fLen;
+      if (armNormY < 0) {
+        armNormX = -armNormX;
+        armNormY = -armNormY;
+      }
+    }
+  }
+
+  // Thorax center approximation along upper torso (~68% from hip to shoulder)
+  const thoraxX = lerp(hip.x, shoulder.x, 0.68);
+  const thoraxY = lerp(hip.y, shoulder.y, 0.68);
+  const distFromChest = Math.hypot(wrist.x - thoraxX, wrist.y - thoraxY);
+
+  const relX = wrist.x - shoulder.x;
+  const relY = wrist.y - shoulder.y;
+  const sMid = relX * headDirX + relY * headDirY;
+  const aMid = relX * headAntX + relY * headAntY;
+
+  let chestW = 1 - clamp((distFromChest - 20) / 12, 0, 1);
+  let nucaW = 0;
+  let overheadW = 0;
+  if (armPos === 'head' && !isManualPose) {
+    chestW = 0;
+    nucaW = 1;
+    overheadW = 0;
+  } else if (armPos === 'chest' && !isManualPose) {
+    chestW = 1;
+    nucaW = 0;
+    overheadW = 0;
+  } else {
+    const nucaZone =
+      clamp((sMid - 22) / 8, 0, 1) *
+      (1 - clamp((sMid - 43) / 8, 0, 1)) *
+      (1 - clamp((aMid - 22) / 10, 0, 1));
+    nucaW = (1 - chestW) * nucaZone;
+    overheadW = (1 - chestW) * (1 - nucaZone);
+  }
+
+  let nx = torsoNormX * chestW + headNormX * nucaW + armNormX * overheadW;
+  let ny = torsoNormY * chestW + headNormY * nucaW + armNormY * overheadW;
+  const nLen = Math.hypot(nx, ny);
+  if (nLen < 1e-4) {
+    nx = headNormX;
+    ny = headNormY;
+  } else {
+    nx /= nLen;
+    ny /= nLen;
+  }
+  return { normal: { x: nx, y: ny }, chestW, nucaW, overheadW };
+}
+
+/**
+ * Slides a Crunch weight plate (solid oriented disc of radiusCm x thicknessCm) cleanly outside
+ * the ENTIRE supine mannequin volume: cranium, neck/throat, curved sternum/ribcage/abdomen,
+ * pelvis, thighs/knees, and floor mat — eliminating decapitation or body-piercing in both
+ * automatic cycles and manual dragging.
+ */
+export function pushCrunchWristOutOfBody(
+  wrist: Point2D,
+  hip: Point2D,
+  knee: Point2D,
+  shoulder: Point2D,
+  head: Point2D,
+  elbow: Point2D | null,
+  anthro: Anthropometrics,
+  addedKg: number,
+  matTopY: number,
+  armPos: 'chest' | 'head' | 'overhead',
+  isManualPose: boolean
+): Point2D {
+  if (addedKg <= 0) return wrist;
+  const { radiusCm, thicknessCm } = getCrunchPlateDimensionsCm(addedKg);
+  const ht = thicknessCm * 0.5;
+  const chestScaleX = clamp((anthro.chestDepthCm || 22) / 22.0, 0.82, 1.32);
+  const massScale = clamp(Math.pow(Math.max(45, anthro.bodyWeightKg || 78) / 72, 0.28), 0.88, 1.22);
+  const { skullCenter, skullRadiusCm, neckRadiusCm, hDir } = getTrueSkullAndNeckCm(
+    shoulder,
+    head,
+    anthro.heightCm
+  );
+  const headAnt: Point2D = {
+    x: -hDir.y >= 0 ? -hDir.y : hDir.y,
+    y: hDir.x >= 0 ? hDir.x : -hDir.x,
+  };
+
+  // Build full anatomical obstacle spheres (cranium, cervical neck/throat, torso/chest/abdomen, thighs)
+  const obstacles: { x: number; y: number; r: number; fallbackX: number; fallbackY: number }[] = [
+    // 1. True 3D cranium volume
+    {
+      x: skullCenter.x,
+      y: skullCenter.y,
+      r: skullRadiusCm + 1.4,
+      fallbackX: hDir.x * 0.6 + headAnt.x * 0.8,
+      fallbackY: hDir.y * 0.6 + headAnt.y * 0.8,
+    },
+  ];
+  // 2. Neck / throat / jaw spheres along shoulder -> skullCenter (blocks guillotine throat clipping!)
+  for (let i = 1; i <= 3; i++) {
+    const t = i / 4;
+    obstacles.push({
+      x: lerp(shoulder.x, skullCenter.x, t),
+      y: lerp(shoulder.y, skullCenter.y, t),
+      r: lerp(neckRadiusCm + 1.8, neckRadiusCm + 1.4, t),
+      fallbackX: headAnt.x,
+      fallbackY: Math.max(0.6, headAnt.y),
+    });
+  }
+  // 3. Spine / ribcage / sternum / abdomen / pelvis spheres along hip -> shoulder
+  const tDx = shoulder.x - hip.x;
+  const tDy = shoulder.y - hip.y;
+  const tLen = Math.max(1e-3, Math.hypot(tDx, tDy));
+  let torsoAntX = -tDy / tLen;
+  let torsoAntY = tDx / tLen;
+  if (torsoAntY < 0) {
+    torsoAntX = -torsoAntX;
+    torsoAntY = -torsoAntY;
+  }
+  for (let i = 0; i <= 5; i++) {
+    const t = i / 5;
+    const rad = lerp(9.8 * massScale, 11.4 * chestScaleX, smoothstep(0.15, 0.72, t));
+    obstacles.push({
+      x: lerp(hip.x, shoulder.x, t),
+      y: lerp(hip.y, shoulder.y, t),
+      r: rad,
+      fallbackX: torsoAntX,
+      fallbackY: Math.max(0.7, torsoAntY),
+    });
+  }
+  // 4. Thighs / knees spheres along hip -> knee
+  for (let i = 1; i <= 4; i++) {
+    const t = i / 4;
+    obstacles.push({
+      x: lerp(hip.x, knee.x, t),
+      y: lerp(hip.y, knee.y, t),
+      r: lerp(9.0 * massScale, 6.4, t),
+      fallbackX: 0.25,
+      fallbackY: 0.96,
+    });
+  }
+
+  let out: Point2D = { ...wrist };
+  for (let pass = 0; pass < 8; pass++) {
+    const { normal } = getCrunchPlateNormal2D(
+      hip,
+      shoulder,
+      head,
+      elbow,
+      out,
+      armPos,
+      isManualPose
+    );
+    const tx = -normal.y;
+    const ty = normal.x;
+    const downReach = radiusCm * Math.abs(normal.x) + ht * Math.abs(normal.y);
+    const minPlateY = matTopY + 1.4 + downReach;
+
+    // Solid-disc vs sphere exact shortest distance in sagittal cross-section
+    for (const obs of obstacles) {
+      const dx = obs.x - out.x;
+      const dy = obs.y - out.y;
+      const dN = dx * normal.x + dy * normal.y;
+      const dT = dx * tx + dy * ty;
+      const cN = clamp(dN, -ht, ht);
+      const cT = clamp(dT, -radiusCm, radiusCm);
+      const sepN = dN - cN;
+      const sepT = dT - cT;
+      const dist = Math.hypot(sepN, sepT);
+      if (dist < obs.r) {
+        const deficit = obs.r - dist + 0.25;
+        if (dist > 1e-3) {
+          // Vector pointing away from obstacle center
+          let pushX = -(sepN * normal.x + sepT * tx) / dist;
+          let pushY = -(sepN * normal.y + sepT * ty) / dist;
+          // Never squeeze the plate downward into the mat underneath the skull/neck/torso!
+          if (pushY < 0 && out.y - Math.abs(pushY) * deficit < minPlateY + 1.5) {
+            const fl = Math.max(1e-3, Math.hypot(obs.fallbackX, obs.fallbackY));
+            pushX = obs.fallbackX / fl;
+            pushY = Math.max(0.75, obs.fallbackY / fl);
+            const pl = Math.hypot(pushX, pushY);
+            pushX /= pl;
+            pushY /= pl;
+          }
+          out.x += pushX * deficit;
+          out.y += pushY * deficit;
+        } else {
+          // Disc intersects sphere center: push strictly upward/anteriorly out of the body
+          const fl = Math.max(1e-3, Math.hypot(obs.fallbackX, obs.fallbackY));
+          out.x += (obs.fallbackX / fl) * deficit;
+          out.y += (obs.fallbackY / fl) * deficit;
+        }
+      }
+    }
+
+    // Keep lowest rim of the tilted plate strictly above the exercise mat
+    if (out.y < minPlateY) {
+      out.y = minPlateY;
+    }
+  }
+  return out;
+}
+
+/**
+ * Backwards-compatible wrapper that keeps Crunch wrist/plate outside skull + mat.
+ */
+export function pushCrunchWristOutOfSkull(
+  wrist: Point2D,
+  shoulder: Point2D,
+  head: Point2D,
+  heightCm: number,
+  addedKg: number,
+  matTopY: number
+): Point2D {
+  if (addedKg <= 0) return wrist;
+  const { skullCenter, skullRadiusCm, hDir } = getTrueSkullAndNeckCm(shoulder, head, heightCm);
+  const { thicknessCm } = getCrunchPlateDimensionsCm(addedKg);
+  const hAntX = -hDir.y;
+  const hAntY = hDir.x;
+  const minDist = skullRadiusCm + thicknessCm * 0.5 + 2.4;
+
+  const dx = wrist.x - skullCenter.x;
+  const dy = wrist.y - skullCenter.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist >= minDist) return wrist;
+
+  let dirX: number;
+  let dirY: number;
+  if (dist > 1e-2) {
+    dirX = dx / dist;
+    dirY = dy / dist;
+  } else {
+    dirX = hDir.x * 0.7 + hAntX * 0.7;
+    dirY = hDir.y * 0.7 + hAntY * 0.7;
+    const n = Math.hypot(dirX, dirY) || 1;
+    dirX /= n;
+    dirY /= n;
+  }
+  return {
+    x: skullCenter.x + dirX * minDist,
+    y: Math.max(matTopY + 5.5, skullCenter.y + dirY * minDist),
+  };
 }
 
 export function getEffectiveStanceWidthCm(
@@ -338,6 +773,8 @@ export function getEffectiveStanceWidthCm(
       return clamp(settings.ohpStanceWidthCm || 34, 20, 62);
     case 'bench':
       return clamp(settings.benchStanceWidthCm || 56, 32, 84);
+    case 'crunch':
+      return clamp(settings.crunchStanceWidthCm || 34, 20, 56);
     case 'pullup':
       return 22;
   }
@@ -513,27 +950,52 @@ export function computeMinHipClearanceDeg(
 /**
  * Multi-segment sagittal Center of Mass (X, Y in cm) using Winter (2009) anthropometric mass fractions.
  */
-export function computeBodyCoM(joints: {
-  head: Point2D;
-  shoulder: Point2D;
-  hip: Point2D;
-  elbow: Point2D;
-  wrist: Point2D;
-  knee: Point2D;
-  ankle: Point2D;
-}): Point2D {
+export function computeBodyCoM(
+  joints: {
+    head: Point2D;
+    shoulder: Point2D;
+    hip: Point2D;
+    elbow: Point2D;
+    wrist: Point2D;
+    knee: Point2D;
+    ankle: Point2D;
+    footToe?: Point2D;
+  },
+  curvedSpineNodes?: [Point2D, Point2D]
+): Point2D {
   const headX = joints.head.x;
   const headY = joints.head.y;
-  const trunkX = lerp(joints.hip.x, joints.shoulder.x, 0.5);
-  const trunkY = lerp(joints.hip.y, joints.shoulder.y, 0.5);
+  let trunkX: number;
+  let trunkY: number;
+  if (curvedSpineNodes) {
+    const [p1, p2] = curvedSpineNodes;
+    // 3-segment trunk mass distribution (lower lumbar 35%, mid-trunk 35%, upper thorax 30%)
+    const lowX = 0.5 * (joints.hip.x + p1.x);
+    const lowY = 0.5 * (joints.hip.y + p1.y);
+    const midX = 0.5 * (p1.x + p2.x);
+    const midY = 0.5 * (p1.y + p2.y);
+    const upX = 0.5 * (p2.x + joints.shoulder.x);
+    const upY = 0.5 * (p2.y + joints.shoulder.y);
+    trunkX = 0.35 * lowX + 0.35 * midX + 0.3 * upX;
+    trunkY = 0.35 * lowY + 0.35 * midY + 0.3 * upY;
+  } else {
+    trunkX = lerp(joints.hip.x, joints.shoulder.x, 0.5);
+    trunkY = lerp(joints.hip.y, joints.shoulder.y, 0.5);
+  }
   const upperArmX = lerp(joints.shoulder.x, joints.elbow.x, 0.44);
   const upperArmY = lerp(joints.shoulder.y, joints.elbow.y, 0.44);
   const forearmX = lerp(joints.elbow.x, joints.wrist.x, 0.45);
   const forearmY = lerp(joints.elbow.y, joints.wrist.y, 0.45);
-  const thighX = lerp(joints.hip.x, joints.knee.x, 0.43);
-  const thighY = lerp(joints.hip.y, joints.knee.y, 0.43);
-  const shankX = lerp(joints.knee.x, joints.ankle.x, 0.45);
-  const shankY = lerp(joints.knee.y, joints.ankle.y, 0.45);
+  const thighX = lerp(joints.hip.x, joints.knee.x, 0.433);
+  const thighY = lerp(joints.hip.y, joints.knee.y, 0.433);
+  const shankX = lerp(joints.knee.x, joints.ankle.x, 0.433);
+  const shankY = lerp(joints.knee.y, joints.ankle.y, 0.433);
+  const footX = joints.footToe
+    ? lerp(joints.ankle.x, joints.footToe.x, 0.5)
+    : shankX;
+  const footY = joints.footToe
+    ? lerp(joints.ankle.y, joints.footToe.y, 0.5)
+    : shankY;
   return {
     x:
       0.081 * headX +
@@ -541,14 +1003,16 @@ export function computeBodyCoM(joints: {
       0.056 * upperArmX +
       0.044 * forearmX +
       0.2 * thighX +
-      0.122 * shankX,
+      0.093 * shankX +
+      0.029 * footX,
     y:
       0.081 * headY +
       0.497 * trunkY +
       0.056 * upperArmY +
       0.044 * forearmY +
       0.2 * thighY +
-      0.122 * shankY,
+      0.093 * shankY +
+      0.029 * footY,
   };
 }
 
@@ -919,6 +1383,13 @@ export function computeLowerBodyLateralZ(
       Math.max(9.5, stanceHalf - maxTibDelta),
       Math.min(hipHalf + maxFemDelta, stanceHalf + maxTibDelta)
     );
+  } else if (exerciseId === 'crunch') {
+    stanceHalf = clamp(rawStanceHalf, 10, hipHalf + maxFemDelta * 0.65);
+    kneeHalf = clamp(
+      Math.max(10.5, stanceHalf + Math.sin(kneeTrackRad) * 3.2),
+      Math.max(10.0, stanceHalf - maxTibDelta),
+      Math.min(hipHalf + maxFemDelta, stanceHalf + maxTibDelta)
+    );
   } else {
     // Pull-up hanging legs
     stanceHalf = hipHalf * 0.72;
@@ -948,6 +1419,10 @@ export function getConstrainedGripHalfCm(
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const armTotal = anthro.upperArmCm + anthro.forearmCm;
   const requestedHalf = getEffectiveGripWidthCm(exerciseId, anthro, settings) / 2;
+
+  if (exerciseId === 'crunch') {
+    return clamp(requestedHalf, 8, shoulderHalf + armTotal * 0.52);
+  }
 
   if (exerciseId === 'deadlift') {
     const setupLegs = computeLowerBodyLateralZ('deadlift', anthro, settings, 0);
@@ -1211,7 +1686,17 @@ function solveSquatFrame(
 
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
-  const lumbarCurveOffsetCm = effectiveButtWink * 8.2;
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+  const thoracicStiffRoundCm = Math.max(0, 38 - spineMobDeg) * 0.14 * depthFactor;
+  const proudChestExtCm = Math.max(0, spineMobDeg - 42) * 0.08 * (1 - effectiveButtWink * 0.7);
+  const lumbarCurveOffsetCm = effectiveButtWink * 8.2 + thoracicStiffRoundCm * 0.28;
+  const thoracicCurveOffsetCm =
+    effectiveButtWink * 2.8 + thoracicStiffRoundCm - proudChestExtCm;
+  const spineFlexionDeg = clamp(
+    lumbarCurveOffsetCm * 2.3 + thoracicCurveOffsetCm * 1.15,
+    -14,
+    36
+  );
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'knee_valgus') {
@@ -1255,6 +1740,14 @@ function solveSquatFrame(
       level: mobButtWinkFactor > 0.52 ? 'high' : 'caution',
       stressDeltaLabel: `Retroversione +${Math.round(mobButtWinkFactor * 38)}% L5/S1`,
       note: 'La flessione d’anca richiesta supera il limite impostato: il bacino ruota posteriormente (butt-wink). Prova stance più largo o mezzo squat.',
+    };
+  } else if (thoracicStiffRoundCm > 1.4 && depthFactor > 0.35) {
+    jointStress = {
+      jointLabel: 'Rachide Toracico (T4–T12)',
+      faultLabel: `Colonna Rigida (${spineMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: `Cifosi Toracica +${thoracicStiffRoundCm.toFixed(1)} cm`,
+      note: 'Estensione toracica limitata sotto carico: il busto tende a chiudersi in avanti in buca. Lavora su mobilità toracica e scaffale scapolare.',
     };
   } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
     const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
@@ -1304,6 +1797,8 @@ function solveSquatFrame(
     barPosition,
     com,
     lumbarCurveOffsetCm,
+    thoracicCurveOffsetCm,
+    spineFlexionDeg,
     jointStress,
     compensation: comp,
     joints: {
@@ -1322,6 +1817,7 @@ function solveSquatFrame(
     metrics: {
       barHeightCm: barPosition.y,
       torsoLeanDeg,
+      spineFlexionDeg,
       kneeAngleDeg: kneeAngle,
       hipAngleDeg: hipAngle,
       ankleAngleDeg: Math.abs(ankleAngle),
@@ -1340,6 +1836,7 @@ export interface BenchChestAnchor {
   touchXCm: number;
   chestSurfaceYCm: number;
   spineArchCm: number;
+  archDeficitCm: number;
 }
 
 /**
@@ -1356,17 +1853,29 @@ export function getBenchChestAnchor(
   const fault = settings.technicalFault;
   const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
   const massScale = clamp(Math.pow(Math.max(45, anthro.bodyWeightKg) / 72, 0.28), 0.88, 1.22);
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
 
   // Scapulae retracted cleanly onto bench pad; glutes anchored on pad
   const shoulderYCm = benchHeightCm + 8.6 * chestScaleX;
   const hipYCm = benchHeightCm + 7.6 * massScale;
   const shoulderXCm = -10;
-  const torsoSpan = anthro.torsoCm * (settings.benchArch === 'high' ? 0.92 : 0.97);
-  const hipXCm = shoulderXCm - torsoSpan;
 
-  // Real 3D thoracic arch elevation applied to BodyParts3D spine/thorax bones
-  const spineArchCm =
-    settings.benchArch === 'flat' ? 0 : settings.benchArch === 'moderate' ? 4.4 : 8.8;
+  // Real 3D thoracic arch elevation governed by both benchArch preset and spineMobilityDeg
+  const maxArchByMobility = clamp((spineMobDeg - 16) * 0.30, 1.2, 10.6);
+  const desiredArchCm =
+    settings.benchArch === 'flat'
+      ? 0
+      : settings.benchArch === 'moderate'
+      ? 4.4
+      : spineMobDeg >= 52
+      ? 8.8 + (spineMobDeg - 52) * 0.11
+      : 8.8;
+  const spineArchCm = Math.min(desiredArchCm, maxArchByMobility);
+  const archDeficitCm = Math.max(0, desiredArchCm - spineArchCm);
+
+  const archChordShrink = clamp(spineArchCm / 8.8, 0, 1.2);
+  const torsoSpan = anthro.torsoCm * lerp(0.98, 0.91, clamp(archChordShrink, 0, 1));
+  const hipXCm = shoulderXCm - torsoSpan;
 
   const gripWidthCm = getEffectiveGripWidthCm('bench', anthro, settings);
   const gripNorm = clamp((gripWidthCm - 42) / 38, 0, 1);
@@ -1374,7 +1883,7 @@ export function getBenchChestAnchor(
   // Lower-sternum / inferior pectoralis touch point: narrower grip touches lower, wide grip higher
   const touchOffsetFromShoulder = clamp(
     lerp(16.2, 10.6, gripNorm) -
-      (settings.benchArch === 'high' ? 1.5 : 0) -
+      (spineArchCm > 6.5 ? 1.5 : 0) -
       (fault === 'elbow_flare_90' ? 4.8 : 0) +
       (fault === 'wrist_collapse' ? 4.0 : 0),
     6.5,
@@ -1400,6 +1909,7 @@ export function getBenchChestAnchor(
     touchXCm,
     chestSurfaceYCm,
     spineArchCm,
+    archDeficitCm,
   };
 }
 
@@ -1607,6 +2117,15 @@ function solveBenchFrame(
       stressDeltaLabel: `Stress Cuffia +${Math.round(shMobDeficit * 1.6)}%`,
       note: 'Estensione gleno-omerale limitata al contatto al petto: usa una board o presa leggermente più stretta.',
     };
+  } else if (anchor.archDeficitCm > 1.8) {
+    const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+    jointStress = {
+      jointLabel: 'Rachide Toracico (Arco Panca)',
+      faultLabel: `Mobilità Colonna Ridotta (${spineMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: `Arco -${anchor.archDeficitCm.toFixed(1)} cm`,
+      note: 'Estensione toraco-lombare insufficiente per l’arco scelto: il ROM al petto aumenta leggermente e la retrazione scapolare è più impegnativa.',
+    };
   } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
     const lagSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'SX' : 'DX';
     jointStress = {
@@ -1633,12 +2152,16 @@ function solveBenchFrame(
         : 'Fermo al Petto (Sterno Inferiore)'
       : 'Fase Concentrica (Curva a J verso le Spalle)';
 
+  const benchSpineFlexDeg = -(anchor.spineArchCm / 8.8) * 32;
+
   return {
     progress,
     phaseLabel,
     barPosition,
     com,
     lumbarCurveOffsetCm: -anchor.spineArchCm,
+    thoracicCurveOffsetCm: -anchor.spineArchCm * 0.82,
+    spineFlexionDeg: benchSpineFlexDeg,
     jointStress,
     compensation: comp,
     joints: {
@@ -1658,6 +2181,7 @@ function solveBenchFrame(
       barHeightCm: barPosition.y,
       elbowAngleDeg: elbowFlexDeg,
       shoulderAngleDeg: shoulderFlexDeg,
+      spineFlexionDeg: benchSpineFlexDeg,
     },
   };
 }
@@ -1951,7 +2475,18 @@ function solveDeadliftFrame(
 
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
-  const lumbarCurveOffsetCm = effectiveRounding * 10.5;
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+  const setupWeight = 1 - smoothstep(0.1, 0.88, liftFactor);
+  const dlThoracicStiffCm = Math.max(0, 38 - spineMobDeg) * 0.16 * setupWeight;
+  const dlProudChestCm = Math.max(0, spineMobDeg - 42) * 0.09 * (1 - effectiveRounding * 0.8);
+  const lumbarCurveOffsetCm = effectiveRounding * 10.5 + dlThoracicStiffCm * 0.25;
+  const thoracicCurveOffsetCm =
+    effectiveRounding * 5.8 + dlThoracicStiffCm - dlProudChestCm;
+  const dlSpineFlexDeg = clamp(
+    lumbarCurveOffsetCm * 2.4 + thoracicCurveOffsetCm * 1.25,
+    -16,
+    44
+  );
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'lumbar_rounding') {
@@ -1977,6 +2512,14 @@ function solveDeadliftFrame(
       level: mobRounding > 0.5 ? 'high' : 'caution',
       stressDeltaLabel: `Cifosi Setup +${Math.round(mobRounding * 48)}% L5/S1`,
       note: 'La flessione d’anca in partenza supera la mobilità impostata: la schiena compensa flettendosi. Prova lo stile Sumo o i blocchi 30 cm.',
+    };
+  } else if (dlThoracicStiffCm > 1.5 && setupWeight > 0.35) {
+    jointStress = {
+      jointLabel: 'Rachide Toracico (Setup)',
+      faultLabel: `Estensione Toracica Ridotta (${spineMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: `Cifosi Dorsale +${dlThoracicStiffCm.toFixed(1)} cm`,
+      note: 'Mobilità toracica rigida in partenza: difficoltà a mantenere il petto aperto e i dorsali in tensione prima dello stacco da terra.',
     };
   } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
     const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
@@ -2017,6 +2560,8 @@ function solveDeadliftFrame(
     barPosition,
     com,
     lumbarCurveOffsetCm,
+    thoracicCurveOffsetCm,
+    spineFlexionDeg: dlSpineFlexDeg,
     jointStress,
     compensation: comp,
     joints: {
@@ -2035,6 +2580,7 @@ function solveDeadliftFrame(
     metrics: {
       barHeightCm: barPosition.y,
       torsoLeanDeg,
+      spineFlexionDeg: dlSpineFlexDeg,
       hipAngleDeg: hipAngle,
       kneeAngleDeg: kneeAngle,
       hipMomentArmCm,
@@ -2072,10 +2618,13 @@ function solveOhpFrame(
   const effTibia = legs.effTibia;
   const effFemur = legs.effFemur;
 
-  // Thoracic layback & "head through the window" phase curve + overhead shoulder mobility compensation
+  // Thoracic layback & "head through the window" phase curve + overhead shoulder & spine mobility compensation
   const comp = computeBilateralCompensation('ohp', settings, pushFactor);
   const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
-  const overheadDeficitDeg = Math.max(0, 174 - shMobDeg) * smoothstep(0.32, 1.0, pushFactor);
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+  const thoracicOhpDeficitDeg = Math.max(0, 42 - spineMobDeg) * smoothstep(0.28, 1.0, pushFactor);
+  const overheadDeficitDeg =
+    Math.max(0, 174 - shMobDeg) * smoothstep(0.32, 1.0, pushFactor) + thoracicOhpDeficitDeg * 0.55;
 
   const clearWave = Math.sin(clamp(pushFactor / 0.6, 0, 1) * Math.PI);
   const rackLaybackDecay = 1 - smoothstep(0.34, 0.76, pushFactor);
@@ -2093,11 +2642,13 @@ function solveOhpFrame(
     (fault === 'lumbar_hyperext' ? 6.8 : 0) +
     overheadDeficitDeg * 0.22;
 
+  // Slight anterior shin share (> 0.5) guarantees neutral/micro-flexed knee (never hyperextended backward)
+  const shinDx = hipForwardShift * 0.54;
   const knee: Point2D = {
-    x: ankle.x + hipForwardShift * 0.42,
-    y: ankleHeight + effTibia * Math.cos(clamp((hipForwardShift * 0.42) / effTibia, -0.25, 0.25)),
+    x: ankle.x + shinDx,
+    y: ankleHeight + Math.sqrt(Math.max(100, effTibia * effTibia - shinDx * shinDx)),
   };
-  const hipDxFromKnee = hipForwardShift * 0.58;
+  const hipDxFromKnee = hipForwardShift * 0.46;
   const hip: Point2D = {
     x: knee.x + hipDxFromKnee,
     y: knee.y + Math.sqrt(Math.max(100, effFemur * effFemur - hipDxFromKnee * hipDxFromKnee)),
@@ -2247,7 +2798,10 @@ function solveOhpFrame(
   const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle });
   const com = computeSystemCoM(bodyCoM, bwKg, barPosition, barLoadKg);
   const lumbarCurveOffsetCm =
-    fault === 'lumbar_hyperext' ? -8.5 : -clamp(overheadDeficitDeg * 0.3, 0, 8.2);
+    fault === 'lumbar_hyperext' ? -8.5 : -clamp(overheadDeficitDeg * 0.34, 0, 8.4);
+  const thoracicCurveOffsetCm =
+    thoracicOhpDeficitDeg * 0.14 - Math.max(0, spineMobDeg - 44) * 0.08 * pushFactor;
+  const ohpSpineFlexDeg = clamp(lumbarCurveOffsetCm * 2.6 + thoracicCurveOffsetCm * 1.1, -34, 16);
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'lumbar_hyperext') {
@@ -2265,6 +2819,14 @@ function solveOhpFrame(
       level: 'high',
       stressDeltaLabel: 'Leva Spalla +62%',
       note: 'Traiettoria troppo avanzata: aumenta il braccio di leva sul deltoide e sposta il baricentro.',
+    };
+  } else if (thoracicOhpDeficitDeg > 7 && shMobDeg >= 168) {
+    jointStress = {
+      jointLabel: 'Rachide Toracico & Lombare L5',
+      faultLabel: `Estensione Toracica Ridotta (${spineMobDeg}°)`,
+      level: thoracicOhpDeficitDeg > 14 ? 'high' : 'caution',
+      stressDeltaLabel: `Iperlordosi Compensatoria`,
+      note: 'La rigidità dorsale impedisce di aprire il petto sotto la barra: il tratto lombare compensa inarcandosi in chiusura overhead.',
     };
   } else if (overheadDeficitDeg > 4.5) {
     jointStress = {
@@ -2306,6 +2868,8 @@ function solveOhpFrame(
     barPosition,
     com,
     lumbarCurveOffsetCm,
+    thoracicCurveOffsetCm,
+    spineFlexionDeg: ohpSpineFlexDeg,
     jointStress,
     compensation: comp,
     joints: {
@@ -2326,6 +2890,7 @@ function solveOhpFrame(
       elbowAngleDeg: elbowFlexDeg,
       shoulderAngleDeg: shoulderFlexDeg,
       torsoLeanDeg: torsoLaybackDeg,
+      spineFlexionDeg: ohpSpineFlexDeg,
     },
   };
 }
@@ -2424,8 +2989,10 @@ function solvePullupFrame(
   );
   const elbow: Point2D = { x: pullElbow3D.x, y: pullElbow3D.y };
 
-  // Natural thoracic lean-back (~19° at peak); neck_poke flattens chest arch & rounds upper back
-  const peakLeanDeg = fault === 'neck_poke' ? 8.5 : 19.5;
+  // Natural thoracic lean-back modulated by spinal mobility; neck_poke flattens chest arch & rounds upper back
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+  const spineMobBonusDeg = clamp((spineMobDeg - 45) * 0.22, -6.0, 4.5);
+  const peakLeanDeg = fault === 'neck_poke' ? 8.5 : clamp(19.5 + spineMobBonusDeg, 12.5, 24.0);
   const torsoLeanBackDeg = lerp(0.5, peakLeanDeg, smoothstep(0.0, 0.95, pullFactor));
   const torsoLeanRad = torsoLeanBackDeg * DEG_TO_RAD;
 
@@ -2434,16 +3001,42 @@ function solvePullupFrame(
     y: shoulder.y - anthro.torsoCm * Math.cos(torsoLeanRad),
   };
 
-  // Hard radial Head-to-Bar non-penetration clearance (dist(head, bar) >= 11.4 cm everywhere!)
+  // Hard radial Head + True 3D Cranium-to-Bar non-penetration clearance
+  // Ensures the forehead/cranium (centered 21.2*hScale above shoulder) NEVER clips the pull-up bar!
   const pokeExtraX = fault === 'neck_poke' ? 3.2 * pullFactor : 0;
   const rawHeadX = shoulder.x + lerp(0.5, 3.2, pullFactor) + pokeExtraX;
   const headY = shoulder.y + 15.5;
-  const dyHeadBar = headY - fixedBarY;
-  const minRadialClear = 11.4;
+  const hScale = clamp((anthro.heightCm || 176) / 168, 0.88, 1.2);
+  const skullClearR = 10.6 * hScale + 2.4; // cranium radius + bar radius + margin
   let headX = rawHeadX;
-  if (Math.abs(dyHeadBar) < minRadialClear) {
-    const maxSafeX = -Math.sqrt(minRadialClear * minRadialClear - dyHeadBar * dyHeadBar);
-    headX = Math.min(rawHeadX, maxSafeX);
+
+  // 1. Check head/chin joint at 15.5 cm
+  const dyHeadBar = headY - fixedBarY;
+  if (Math.abs(dyHeadBar) < 11.4) {
+    const maxSafeX = -Math.sqrt(11.4 * 11.4 - dyHeadBar * dyHeadBar);
+    headX = Math.min(headX, maxSafeX);
+  }
+  // 2. Check true 3D cranium center at 21.2 * hScale along shoulder -> head vector
+  for (let pass = 0; pass < 4; pass++) {
+    const hDx = headX - shoulder.x;
+    const hDy = headY - shoulder.y;
+    const hLen = Math.max(1e-3, Math.hypot(hDx, hDy));
+    const skX = shoulder.x + (21.2 * hScale * hDx) / hLen;
+    const skY = shoulder.y + (21.2 * hScale * hDy) / hLen;
+    const dBar = Math.hypot(skX - 0, skY - fixedBarY);
+    if (dBar < skullClearR) {
+      const dySk = skY - fixedBarY;
+      if (Math.abs(dySk) < skullClearR) {
+        const safeSkX = -Math.sqrt(Math.max(0, skullClearR * skullClearR - dySk * dySk));
+        if (skX > safeSkX) {
+          // Tilt head posteriorly behind the bar while maintaining exact neck length
+          const scaleRatio = 15.5 / (21.2 * hScale);
+          headX = shoulder.x + (safeSkX - shoulder.x) * scaleRatio;
+        }
+      }
+    } else {
+      break;
+    }
   }
   const head: Point2D = { x: headX, y: headY };
 
@@ -2549,8 +3142,25 @@ function solvePullupFrame(
   const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
   const pullHangMobDeficit = Math.max(0, 170 - shMobDeg) * (1 - pullFactor * 0.7);
 
+  const pullThoracicStiffCm = Math.max(0, 38 - spineMobDeg) * 0.16 * pullFactor;
+  const pullThoracicArchCm =
+    fault === 'neck_poke' ? 0 : Math.max(0, spineMobDeg - 34) * 0.14 * pullFactor;
+
   const lumbarCurveOffsetCm =
-    fault === 'neck_poke' ? 6.8 * pullFactor : pullHangMobDeficit > 4 ? pullHangMobDeficit * 0.25 : 0;
+    fault === 'neck_poke'
+      ? 6.8 * pullFactor
+      : pullHangMobDeficit > 4
+      ? pullHangMobDeficit * 0.25
+      : -pullThoracicArchCm * 0.45 + pullThoracicStiffCm * 0.35;
+  const thoracicCurveOffsetCm =
+    fault === 'neck_poke'
+      ? 7.2 * pullFactor
+      : pullThoracicStiffCm - pullThoracicArchCm;
+  const pullSpineFlexDeg = clamp(
+    lumbarCurveOffsetCm * 2.1 + thoracicCurveOffsetCm * 1.4,
+    -24,
+    28
+  );
 
   let jointStress: JointStressAlert | null = null;
   if (fault === 'neck_poke') {
@@ -2576,6 +3186,14 @@ function solvePullupFrame(
       level: 'caution',
       stressDeltaLabel: 'Sospensione Compensata',
       note: 'Flessione overhead limitata in sospensione: il rachide compensa in cifosi e aumenta la tensione sul capo lungo del bicipite.',
+    };
+  } else if (pullThoracicStiffCm > 1.5 && pullFactor > 0.4) {
+    jointStress = {
+      jointLabel: 'Rachide Toracico (Chiusura)',
+      faultLabel: `Colonna Toracica Rigida (${spineMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: 'Chiusura Petto Limitata',
+      note: 'Estensione toracica ridotta in alto: il petto fatica ad aprirsi verso la sbarra riducendo il braccio di leva del gran dorsale.',
     };
   } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
     const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
@@ -2609,6 +3227,8 @@ function solvePullupFrame(
     barPosition: { x: shoulder.x, y: shoulder.y },
     com,
     lumbarCurveOffsetCm,
+    thoracicCurveOffsetCm,
+    spineFlexionDeg: pullSpineFlexDeg,
     jointStress,
     compensation: comp,
     joints: {
@@ -2629,6 +3249,470 @@ function solvePullupFrame(
       elbowAngleDeg: elbowFlexDeg,
       shoulderAngleDeg: shoulderFlexDeg,
       torsoLeanDeg: torsoLeanBackDeg,
+      spineFlexionDeg: pullSpineFlexDeg,
+    },
+  };
+}
+
+/**
+ * Singularity-free 3D rigid arm IK for supine Abdominal Crunch across arm positions
+ * ('chest' crossed over sternum, 'head' fingertips by temples, 'overhead' extended lever).
+ */
+export function solveCrunchArm3D(
+  shoulderX: number,
+  shoulderY: number,
+  shoulderZ: number,
+  wristX: number,
+  wristY: number,
+  handZ: number,
+  upperArmCm: number,
+  forearmCm: number,
+  armPos: ExerciseSettings['crunchArmPos'],
+  upperTanRad: number
+): { x: number; y: number; z: number; elbowDeg: number } {
+  const tanX = Math.cos(upperTanRad);
+  const tanY = Math.sin(upperTanRad);
+  const antX = -tanY;
+  const antY = tanX;
+
+  let solved: { x: number; y: number; z: number; elbowDeg: number };
+  if (armPos === 'head') {
+    // Elbows flared laterally wide so arms clear temples & shoulders naturally
+    solved = solveArm3D(
+      shoulderX,
+      shoulderY,
+      shoulderZ,
+      wristX,
+      wristY,
+      handZ,
+      upperArmCm,
+      forearmCm,
+      antX * 0.25 - tanX * 0.1,
+      antY * 0.25 - tanY * 0.1 + 0.18,
+      1.35
+    );
+  } else if (armPos === 'overhead') {
+    // Arms nearly extended overhead with soft lateral/anterior elbow micro-bend
+    solved = solveArm3D(
+      shoulderX,
+      shoulderY,
+      shoulderZ,
+      wristX,
+      wristY,
+      handZ,
+      upperArmCm,
+      forearmCm,
+      antX * 0.45,
+      antY * 0.45 + 0.2,
+      0.85
+    );
+  } else {
+    // 'chest': elbows tucked comfortably beside lower ribs, clear of floor mat
+    solved = solveArm3D(
+      shoulderX,
+      shoulderY,
+      shoulderZ,
+      wristX,
+      wristY,
+      handZ,
+      upperArmCm,
+      forearmCm,
+      -tanX * 0.85 + antX * 0.18,
+      -tanY * 0.85 + antY * 0.18,
+      0.82
+    );
+  }
+
+  // Floor-mat clearance guard: elbows in supine Crunch can never sink below matTopY (2 cm) + humerus radius
+  if (solved.y < 5.2) {
+    const lifted = solveArm3D(
+      shoulderX,
+      shoulderY,
+      shoulderZ,
+      wristX,
+      wristY,
+      handZ,
+      upperArmCm,
+      forearmCm,
+      -tanX * 0.25,
+      0.92,
+      0.95
+    );
+    if (lifted.y > solved.y) solved = lifted;
+  }
+  return solved;
+}
+
+/**
+ * Multi-Segment Supine Abdominal Crunch Solver (Floor Mat, Bent Knees)
+ * - Athlete lies supine on a 2 cm exercise mat: head toward +X, pelvis anchored at hip.x = -12 cm,
+ *   knees flexed ~86° pointing UP (+Y), feet planted flat on the mat.
+ * - True segmental vertebral flexion: lower lumbar (L5–L3) stays pressed against the mat while
+ *   thoracolumbar (L2–T8) and upper thorax (T7–C7) roll upward along an exact constant-arc-length
+ *   chain governed by settings.spineMobilityDeg (20°–65°).
+ * - Fault 'hip_flexor_situp': locks spine rigid and hinges at the hip (classic sit-up), spiking iliopsoas & L5 shear.
+ * - Fault 'neck_pull': reduces thoracic curl while yanking cervical spine sharply into flexion.
+ */
+function solveCrunchFrame(
+  anthro: Anthropometrics,
+  settings: ExerciseSettings,
+  progress: number
+): KinematicFrame {
+  const curlFactor = cycleToDepth(progress); // 0 = supine rest, 1 = peak crunch contraction
+  const fault = settings.technicalFault;
+  const armPos = settings.crunchArmPos ?? 'chest';
+  const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
+  const addedKg = clamp(settings.crunchAddedKg ?? 0, 0, 25);
+  const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
+
+  const matTopY = 2.0;
+  const chestScaleX = clamp(anthro.chestDepthCm / 22.0, 0.82, 1.32);
+  const massScale = clamp(Math.pow(Math.max(45, bwKg) / 72, 0.28), 0.88, 1.22);
+
+  // Pelvis anchored on mat; knees bent ~86°; feet flat on mat
+  const hip: Point2D = { x: -12.0, y: matTopY + 7.8 * massScale };
+  const legs = computeLowerBodyLateralZ('crunch', anthro, settings, curlFactor);
+  const effFemur = legs.effFemur;
+  const effTibia = legs.effTibia;
+  const ankleY = matTopY + 7.0;
+
+  const targetKneeRad = 86 * DEG_TO_RAD;
+  const targetHipAnkleDist = Math.sqrt(
+    effFemur * effFemur + effTibia * effTibia - 2 * effFemur * effTibia * Math.cos(targetKneeRad)
+  );
+  const clampedHipAnkleDist = clamp(
+    targetHipAnkleDist,
+    Math.abs(effFemur - effTibia) + 4,
+    effFemur + effTibia - 3
+  );
+  const hipAnkleDx = Math.sqrt(
+    Math.max(100, clampedHipAnkleDist * clampedHipAnkleDist - (hip.y - ankleY) ** 2)
+  );
+  const ankle: Point2D = { x: hip.x - hipAnkleDx, y: ankleY };
+  const knee = solveTwoLinkIK(hip, ankle, effFemur, effTibia, -1);
+  const footHeel: Point2D = { x: ankle.x + 5, y: matTopY };
+  const footToe: Point2D = { x: ankle.x - 15, y: matTopY };
+
+  // Resting supine torso baseline elevation (slight slope from sacrum to scapulae)
+  const restShoulderY = matTopY + 8.8 * chestScaleX;
+  const baseElevRad = Math.asin(clamp((restShoulderY - hip.y) / anthro.torsoCm, -0.12, 0.12));
+
+  // Multi-segment constant-arc-length spinal curl vs rigid sit-up fault
+  const isSitupFault = fault === 'hip_flexor_situp';
+  const isNeckPullFault = fault === 'neck_pull';
+  const targetSpineFlexDeg = isSitupFault
+    ? 6.5 * curlFactor
+    : (isNeckPullFault ? spineMobDeg * 0.72 : spineMobDeg) * curlFactor;
+  const phi = targetSpineFlexDeg * DEG_TO_RAD;
+
+  const L0 = anthro.torsoCm * 0.25; // lower lumbar (L5–L3)
+  const L1 = anthro.torsoCm * 0.35; // thoracolumbar (L2–T8)
+  const L2 = anthro.torsoCm * 0.40; // upper thorax (T7–C7)
+
+  const situpHipLiftRad = isSitupFault ? 52 * DEG_TO_RAD * curlFactor : 0;
+  const th0 = baseElevRad + situpHipLiftRad + (isSitupFault ? 0.04 : 0.07) * phi;
+  const th1 = baseElevRad + situpHipLiftRad + (isSitupFault ? 0.45 : 0.50) * phi;
+  const th2 = baseElevRad + situpHipLiftRad + 1.0 * phi;
+
+  const p1: Point2D = {
+    x: hip.x + L0 * Math.cos(th0),
+    y: hip.y + L0 * Math.sin(th0),
+  };
+  const p2: Point2D = {
+    x: p1.x + L1 * Math.cos(th1),
+    y: p1.y + L1 * Math.sin(th1),
+  };
+  const shoulder: Point2D = {
+    x: p2.x + L2 * Math.cos(th2),
+    y: p2.y + L2 * Math.sin(th2),
+  };
+
+  // Compute exact perpendicular posterior bow of mid-spine relative to straight hip->shoulder chord
+  const chordDx = shoulder.x - hip.x;
+  const chordDy = shoulder.y - hip.y;
+  const chordLen = Math.max(10, Math.hypot(chordDx, chordDy));
+  const chordUpX = chordDx / chordLen;
+  const chordUpY = chordDy / chordLen;
+  // Supine anterior (chest) normal = (-upY, +upX) pointing UP (+Y)
+  const chordAntX = -chordUpY;
+  const chordAntY = chordUpX;
+
+  const t1 = ((p1.x - hip.x) * chordUpX + (p1.y - hip.y) * chordUpY) / chordLen;
+  const t2 = ((p2.x - hip.x) * chordUpX + (p2.y - hip.y) * chordUpY) / chordLen;
+  const chordAt1X = hip.x + chordDx * t1;
+  const chordAt1Y = hip.y + chordDy * t1;
+  const chordAt2X = hip.x + chordDx * t2;
+  const chordAt2Y = hip.y + chordDy * t2;
+
+  // Positive offset = posterior flexion bow (lumbar pressed down into mat while thorax curls up)
+  const bowLumbar = -((p1.x - chordAt1X) * chordAntX + (p1.y - chordAt1Y) * chordAntY);
+  const bowMid = -((p2.x - chordAt2X) * chordAntX + (p2.y - chordAt2Y) * chordAntY);
+  const lumbarCurveOffsetCm = clamp(Math.max(bowLumbar, bowMid) * 1.15, 0, 14.5);
+  const thoracicCurveOffsetCm = clamp(
+    bowMid * 1.18 + (isSitupFault ? 0.3 : phi * 3.8),
+    0,
+    14.0
+  );
+
+  // Head & cervical spine following upper thoracic tangent (with excessive chin-tuck in neck_pull)
+  const upperTanRad = th2;
+  const tanX = Math.cos(upperTanRad);
+  const tanY = Math.sin(upperTanRad);
+  const antX = -tanY;
+  const antY = tanX;
+
+  const cervicalFlexRad =
+    (isNeckPullFault ? 38 * curlFactor : 9 * curlFactor) * DEG_TO_RAD;
+  const headAngleRad = upperTanRad + cervicalFlexRad;
+  const neckLen = 15.2;
+  const head: Point2D = {
+    x: shoulder.x + neckLen * Math.cos(headAngleRad),
+    y: Math.max(matTopY + 9.2, shoulder.y + neckLen * Math.sin(headAngleRad)),
+  };
+
+  // Exact 3D arm & hand positioning by variant ('chest', 'head', 'overhead')
+  const shoulderHalf = anthro.shoulderWidthCm / 2;
+  const handHalf = getConstrainedGripHalfCm('crunch', anthro, settings);
+  const lateralDelta = Math.abs(handHalf - shoulderHalf);
+  const maxArmSag = Math.sqrt(
+    Math.max(100, (anthro.upperArmCm + anthro.forearmCm - 0.5) ** 2 - lateralDelta * lateralDelta)
+  );
+  const minArm3D = Math.abs(anthro.upperArmCm - anthro.forearmCm) + 1.2;
+  const minArmSag = Math.sqrt(Math.max(0, minArm3D * minArm3D - lateralDelta * lateralDelta));
+
+  let rawWrist: Point2D;
+  if (armPos === 'head') {
+    rawWrist = computeCrunchHeadWrist(
+      shoulder,
+      head,
+      headAngleRad,
+      anthro.heightCm,
+      addedKg,
+      matTopY,
+      isNeckPullFault
+    );
+  } else if (armPos === 'overhead') {
+    const extReach = Math.min(maxArmSag * 0.91, (anthro.upperArmCm + anthro.forearmCm) * 0.88);
+    const armElevRad = upperTanRad + 10 * DEG_TO_RAD;
+    rawWrist = {
+      x: shoulder.x + extReach * Math.cos(armElevRad),
+      y: Math.max(matTopY + 6.5, shoulder.y + extReach * Math.sin(armElevRad)),
+    };
+  } else {
+    // 'chest': hands crossed over upper sternum / holding plate cleanly ON TOP of sternum
+    const { thicknessCm: chestPlateThick } = getCrunchPlateDimensionsCm(addedKg);
+    const chestOff = 12.6 * chestScaleX + (addedKg > 0 ? chestPlateThick * 0.5 + 2.4 : 0);
+    rawWrist = {
+      x: shoulder.x - 14.5 * tanX + chestOff * antX,
+      y: Math.max(matTopY + 12.0, shoulder.y - 14.5 * tanY + chestOff * antY),
+    };
+  }
+
+  // Enforce solid-disc vs full-body (skull, neck, torso, thighs, mat) clearance when plate is loaded
+  if (addedKg > 0) {
+    rawWrist = pushCrunchWristOutOfBody(
+      rawWrist,
+      hip,
+      knee,
+      shoulder,
+      head,
+      null,
+      anthro,
+      addedKg,
+      matTopY,
+      armPos,
+      false
+    );
+  }
+
+  // Strictly enforce 3D arm reach annulus (0.0 cm bone stretch)
+  const wDx = rawWrist.x - shoulder.x;
+  const wDy = rawWrist.y - shoulder.y;
+  const wDist = Math.hypot(wDx, wDy);
+  let wrist: Point2D = rawWrist;
+  if (wDist > maxArmSag && wDist > 1e-4) {
+    const s = maxArmSag / wDist;
+    wrist = { x: shoulder.x + wDx * s, y: shoulder.y + wDy * s };
+  } else if (wDist < minArmSag && wDist > 1e-4) {
+    const s = minArmSag / wDist;
+    wrist = { x: shoulder.x + wDx * s, y: shoulder.y + wDy * s };
+  }
+
+  const elbow3D = solveCrunchArm3D(
+    shoulder.x,
+    shoulder.y,
+    shoulderHalf,
+    wrist.x,
+    wrist.y,
+    handHalf,
+    anthro.upperArmCm,
+    anthro.forearmCm,
+    armPos,
+    upperTanRad
+  );
+  const elbow: Point2D = { x: elbow3D.x, y: elbow3D.y };
+
+  // Joint angles & spinal curl telemetry
+  const hipAngle = angleDegBetweenPoints(hip, knee, shoulder);
+  const kneeAngle = angleDegBetweenPoints(knee, ankle, hip);
+  const torsoElevationDeg = Math.atan2(shoulder.y - hip.y, Math.max(1e-3, shoulder.x - hip.x)) * RAD_TO_DEG;
+
+  const spinePivot: Point2D = { x: p1.x, y: p1.y };
+  const spineRefHoriz: Point2D = { x: p1.x + 22, y: p1.y };
+  const spineAngleOverlay = makeAngleArc(
+    'spine',
+    'Flessione Colonna',
+    spinePivot,
+    spineRefHoriz,
+    shoulder,
+    '#DC2626'
+  );
+  spineAngleOverlay.degrees = targetSpineFlexDeg;
+
+  const angles: JointAngle[] = [
+    spineAngleOverlay,
+    makeAngleArc('hip', 'Anca', hip, knee, shoulder, '#059669'),
+    makeAngleArc('knee', 'Ginocchio', knee, ankle, hip, '#2563EB'),
+  ];
+
+  // Real biomechanical torques around thoracolumbar fulcrum (T12/L1) and Hip (Iliopsoas)
+  const upperTorsoMass = bwKg * 0.28;
+  const headMass = bwKg * 0.08;
+  const armsMass = bwKg * 0.10;
+  const upperTorsoCoMX = lerp(p1.x, shoulder.x, 0.56);
+  const armsCoMX = lerp(shoulder.x, wrist.x, 0.55);
+  const totalUpperMass = upperTorsoMass + headMass + armsMass + addedKg;
+  const upperCoMX =
+    (upperTorsoCoMX * upperTorsoMass +
+      head.x * headMass +
+      armsCoMX * armsMass +
+      wrist.x * addedKg) /
+    Math.max(1, totalUpperMass);
+
+  // Fulcrum at T12/L1 for Rectus Abdominis spinal flexion torque
+  const spineFulcrumX = p1.x;
+  const spineMomentArmCm = Math.max(3.5, upperCoMX - spineFulcrumX);
+  const concentricBoost = progress > 0.02 && progress < 0.48 ? 1.06 : 0.94;
+  // At rest (0%) supine on mat the floor supports upper body; torque engages immediately on scapular lift
+  const liftEngagement = isSitupFault
+    ? smoothstep(0.0, 0.14, curlFactor) * 0.65
+    : smoothstep(0.0, 0.12, curlFactor);
+  const spineTorqueNm =
+    ((totalUpperMass * 9.81 * spineMomentArmCm) / 100) *
+    (0.14 + 0.86 * liftEngagement) *
+    concentricBoost;
+
+  // Hip flexor torque: low isometric stabilization in true Crunch, massive spike in rigid Sit-Up fault
+  const hipMomentArmCm = Math.max(6, upperCoMX - hip.x);
+  const hipFlexorShare = isSitupFault ? 0.94 * smoothstep(0.0, 0.15, curlFactor) : 0.24 * curlFactor;
+  const hipTorqueNm =
+    ((totalUpperMass * 9.81 * hipMomentArmCm) / 100) * hipFlexorShare * concentricBoost;
+
+  const torques: JointTorque[] = [
+    {
+      id: 'spine',
+      label: 'Colonna (Retto Add.)',
+      torqueNm: spineTorqueNm,
+      momentArmCm: spineMomentArmCm,
+      color: '#DC2626',
+    },
+    {
+      id: 'hip',
+      label: 'Anca (Ileopsoas)',
+      torqueNm: hipTorqueNm,
+      momentArmCm: hipMomentArmCm,
+      color: '#059669',
+    },
+  ];
+
+  const bodyCoM = computeBodyCoM({ head, shoulder, hip, elbow, wrist, knee, ankle }, [p1, p2]);
+  const com = computeSystemCoM(bodyCoM, bwKg, wrist, addedKg);
+  const comp = computeBilateralCompensation('crunch', settings, curlFactor);
+
+  let jointStress: JointStressAlert | null = null;
+  if (isNeckPullFault) {
+    jointStress = {
+      jointLabel: 'Rachide Cervicale (C4–C7)',
+      faultLabel: 'Trazione Cervicale',
+      level: 'high',
+      stressDeltaLabel: 'Flessione Collo +38°',
+      note: 'Le mani tirano la nuca in avanti chiudendo il mento sullo sterno: sovraccarico cervicale e minore flessione toracica.',
+    };
+  } else if (isSitupFault) {
+    jointStress = {
+      jointLabel: 'Lombare L5/S1 & Ileopsoas',
+      faultLabel: 'Sit-Up Rigido (Busto Dritto)',
+      level: 'high',
+      stressDeltaLabel: 'Taglio L5 +64% · Psoas',
+      note: 'Colonna bloccata dritta e flessione concentrata sull’anca: l’ileopsoas tira anteriormente le vertebre lombari riducendo l’isolamento addominale.',
+    };
+  } else if (spineMobDeg < 30 && curlFactor > 0.35) {
+    jointStress = {
+      jointLabel: 'Rachide Toraco-Lombare',
+      faultLabel: `Mobilità Colonna Rigida (${spineMobDeg}°)`,
+      level: 'caution',
+      stressDeltaLabel: `Curl Limitato a ${spineMobDeg}°`,
+      note: 'Flessione segmentale limitata: le scapole si staccano poco dal tappetino. Esegui curl lenti con espirazione profonda per mobilizzare T6–L2.',
+    };
+  } else if (Math.abs(settings.unilateralBiasPct ?? 0) >= 8) {
+    const domSide = (settings.unilateralBiasPct ?? 0) > 0 ? 'DX' : 'SX';
+    jointStress = {
+      jointLabel: `Obliqui & Rachide (${domSide})`,
+      faultLabel: `Flessione Asimmetrica (+${Math.abs(settings.unilateralBiasPct)}% ${domSide})`,
+      level: Math.abs(settings.unilateralBiasPct) >= 16 ? 'high' : 'caution',
+      stressDeltaLabel: `Shift Torace ${Math.abs(comp.torsoCounterShiftZCm).toFixed(1)} cm`,
+      note: `Contrazione sbilanciata verso il lato ${domSide}: deviazione laterale della gabbia toracica durante la salita.`,
+    };
+  }
+
+  const phaseLabel =
+    progress < 0.08 || progress > 0.92
+      ? 'Posizione Supina (Lombare al Tappetino)'
+      : progress < 0.45
+      ? isSitupFault
+        ? 'Salita Rigida · Dominanza Ileopsoas'
+        : isNeckPullFault
+        ? 'Salita · Trazione Cervicale'
+        : 'Fase Concentrica (Arrotolamento Toracico)'
+      : progress <= 0.55
+      ? isSitupFault
+        ? 'Picco Sit-Up · Lombare Staccata'
+        : isNeckPullFault
+        ? 'Picco · Eccessiva Flessione Cervicale'
+        : `Picco Contrazione (Flessione ${targetSpineFlexDeg.toFixed(0)}°)`
+      : 'Fase Eccentrica (Srotolamento Controllato)';
+
+  return {
+    progress,
+    phaseLabel,
+    barPosition: { x: shoulder.x, y: shoulder.y },
+    com,
+    lumbarCurveOffsetCm,
+    thoracicCurveOffsetCm,
+    spineFlexionDeg: targetSpineFlexDeg,
+    jointStress,
+    compensation: comp,
+    joints: {
+      ankle,
+      knee,
+      hip,
+      shoulder,
+      elbow,
+      wrist,
+      head,
+      footHeel,
+      footToe,
+    },
+    angles,
+    torques,
+    metrics: {
+      barHeightCm: shoulder.y,
+      torsoLeanDeg: torsoElevationDeg,
+      spineFlexionDeg: targetSpineFlexDeg,
+      hipAngleDeg: hipAngle,
+      kneeAngleDeg: kneeAngle,
+      elbowAngleDeg: elbow3D.elbowDeg,
+      hipMomentArmCm,
     },
   };
 }
@@ -2650,6 +3734,8 @@ export function solveExerciseFrame(
       return solveOhpFrame(anthro, settings, progress);
     case 'pullup':
       return solvePullupFrame(anthro, settings, progress);
+    case 'crunch':
+      return solveCrunchFrame(anthro, settings, progress);
   }
 }
 
@@ -2805,6 +3891,46 @@ export function analyzeExercise(
     };
   }
 
+  if (exerciseId === 'crunch') {
+    const armLabel =
+      settings.crunchArmPos === 'overhead'
+        ? 'braccia tese sopra la testa'
+        : settings.crunchArmPos === 'head'
+        ? 'mani dietro la nuca'
+        : 'braccia al petto';
+    const peakSpineDeg = peakFrame.metrics.spineFlexionDeg ?? 0;
+    const peakSpineTorque = peakFrame.torques.find((t) => t.id === 'spine')?.torqueNm ?? 0;
+    return {
+      id: 'crunch',
+      name: 'Crunch Addominale',
+      planeLabel: 'Piano Sagittale (Supino su Tappetino)',
+      description:
+        'Flessione segmentale del rachide toraco-lombare con bacino e zona lombare ancorati a terra per isolare il retto addominale.',
+      totalRomCm,
+      startHeightCm: startFrame.metrics.barHeightCm,
+      peakHeightCm: peakFrame.metrics.barHeightCm,
+      leverRatioNote: `Busto ${anthro.torsoCm} cm con ${armLabel} e mobilità colonna ${settings.spineMobilityDeg}°: arrotolamento toracico di ${peakSpineDeg.toFixed(0)}°, sollevamento scapolare netto ${totalRomCm.toFixed(1)} cm e coppia addominale di ${peakSpineTorque.toFixed(0)} N·m.`,
+      keyAnglesAtPeak: [
+        {
+          label: 'Flessione Colonna (Curl)',
+          valueDeg: peakSpineDeg,
+          rangeLabel: `0° → ${peakSpineDeg.toFixed(0)}°`,
+        },
+        {
+          label: 'Chiusura Anca',
+          valueDeg: peakFrame.metrics.hipAngleDeg ?? 0,
+          rangeLabel: `${(startFrame.metrics.hipAngleDeg ?? 140).toFixed(0)}° → ${(peakFrame.metrics.hipAngleDeg ?? 110).toFixed(0)}°`,
+        },
+        {
+          label: 'Elevazione Torace',
+          valueDeg: peakFrame.metrics.torsoLeanDeg ?? 0,
+          rangeLabel: `${(startFrame.metrics.torsoLeanDeg ?? 1).toFixed(0)}° → ${(peakFrame.metrics.torsoLeanDeg ?? 28).toFixed(0)}°`,
+        },
+      ],
+      mechanicalWorkIndex: Math.round((totalRomCm / 26) * 100),
+    };
+  }
+
   // Pullup
   const totalArm = anthro.upperArmCm + anthro.forearmCm;
   return {
@@ -2844,6 +3970,7 @@ export const ALL_EXERCISES: { id: ExerciseId; label: string; shortLabel: string 
   { id: 'deadlift', label: 'Stacco da Terra', shortLabel: 'Stacco' },
   { id: 'ohp', label: 'Military Press', shortLabel: 'OHP' },
   { id: 'pullup', label: 'Trazioni', shortLabel: 'Trazioni' },
+  { id: 'crunch', label: 'Crunch', shortLabel: 'Crunch' },
 ];
 
 /**
@@ -2955,6 +4082,25 @@ export function solveFrontalFrame(
       -1.0,
       targetPullElbowZ
     ).z;
+  } else if (exerciseId === 'crunch') {
+    const upperTanRad =
+      Math.atan2(
+        sag.joints.shoulder.y - sag.joints.hip.y,
+        Math.max(1e-3, sag.joints.shoulder.x - sag.joints.hip.x)
+      ) +
+      ((sag.spineFlexionDeg ?? 0) * 0.45 * DEG_TO_RAD);
+    elbowHalf = solveCrunchArm3D(
+      sag.joints.shoulder.x,
+      sag.joints.shoulder.y,
+      shoulderHalf,
+      sag.joints.wrist.x,
+      sag.joints.wrist.y,
+      handHalf,
+      anthro.upperArmCm,
+      anthro.forearmCm,
+      settings.crunchArmPos ?? 'chest',
+      upperTanRad
+    ).z;
   }
 
   const ankleY = sag.joints.ankle?.y ?? 8;
@@ -2970,8 +4116,9 @@ export function solveFrontalFrame(
   const pelvisShiftX = comp.pelvisShiftZCm;
   const torsoShiftX = comp.torsoCounterShiftZCm;
   const barRollRad = comp.barRollDeg * DEG_TO_RAD;
-  const leftWristDeltaY = exerciseId === 'pullup' ? 0 : -handHalf * Math.sin(barRollRad);
-  const rightWristDeltaY = exerciseId === 'pullup' ? 0 : handHalf * Math.sin(barRollRad);
+  const noBarRoll = exerciseId === 'pullup' || exerciseId === 'crunch';
+  const leftWristDeltaY = noBarRoll ? 0 : -handHalf * Math.sin(barRollRad);
+  const rightWristDeltaY = noBarRoll ? 0 : handHalf * Math.sin(barRollRad);
   const symHeelLift = Math.min(comp.leftHeelLiftCm, comp.rightHeelLiftCm);
   const leftAnkleExtraY =
     exerciseId === 'squat' ? Math.max(0, comp.leftHeelLiftCm - symHeelLift) * 0.65 : 0;
@@ -2987,8 +4134,8 @@ export function solveFrontalFrame(
   const rightKneeX = Math.max(8.5, kneeHalf - comp.rightKneeExtraValgusCm) + legPelvisShiftX;
 
   return {
-    barY: exerciseId === 'pullup' ? wristY : sag.barPosition.y,
-    barRollDeg: exerciseId === 'pullup' ? 0 : comp.barRollDeg,
+    barY: noBarRoll ? wristY : sag.barPosition.y,
+    barRollDeg: noBarRoll ? 0 : comp.barRollDeg,
     heelLiftCm: [comp.leftHeelLiftCm, comp.rightHeelLiftCm],
     barHalfWidthCm: Math.max(66, handHalf + 26),
     handHalfSpanCm: handHalf,
@@ -3037,13 +4184,20 @@ export function analyzeExerciseDynamics(
   anthro: Anthropometrics,
   settings: ExerciseSettings
 ): DynamicLoadSummary {
-  const analysis = analyzeExercise(exerciseId, anthro, settings);
-  const effectiveLoadKg =
+  const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
+  const externalLoadKg =
     exerciseId === 'pullup'
-      ? clamp(anthro.bodyWeightKg || 78, 40, 160) + clamp(settings.pullupAddedKg || 0, 0, 80)
+      ? clamp(settings.pullupAddedKg || 0, 0, 80)
+      : exerciseId === 'crunch'
+      ? clamp(settings.crunchAddedKg || 0, 0, 25)
       : clamp(settings.barbellLoadKg || 100, 20, 350);
 
-  const mechanicalWorkJ = effectiveLoadKg * 9.81 * (analysis.totalRomCm / 100);
+  const effectiveLoadKg =
+    exerciseId === 'pullup'
+      ? bwKg + externalLoadKg
+      : exerciseId === 'crunch'
+      ? Math.round(bwKg * 0.46) + externalLoadKg
+      : externalLoadKg;
 
   const fullSamples = 60;
   const frames = Array.from({ length: fullSamples + 1 }, (_, i) =>
@@ -3070,21 +4224,46 @@ export function analyzeExerciseDynamics(
   }
 
   // Concentric phase window:
-  // Squat & Bench: 0.50 -> 1.00 (ascent); Deadlift, OHP & Pullup: 0.00 -> 0.50 (lift/press/pull)
-  const concentricStart = exerciseId === 'squat' || exerciseId === 'bench' ? 0.5 : 0.0;
-  const concentricEnd = exerciseId === 'squat' || exerciseId === 'bench' ? 1.0 : 0.5;
+  // Squat & Bench: 0.50 -> 1.00 (ascent); Deadlift, OHP, Pullup & Crunch: 0.00 -> 0.50
+  const halfIdx = fullSamples / 2;
+  const startIdx = exerciseId === 'squat' || exerciseId === 'bench' ? halfIdx : 0;
+  const endIdx = exerciseId === 'squat' || exerciseId === 'bench' ? fullSamples : halfIdx;
 
-  let stickingPointProgress = concentricStart;
-  let stickingPointBarCm = frames[0].metrics.barHeightCm;
+  // Exact concentric gravitational work (W = ΔU_external + ΔU_bodyCoM = (m_body + m_ext) * g * Δy_sysCoM)
+  const concStart = frames[startIdx];
+  const concEnd = frames[endIdx];
+  const extStartY =
+    exerciseId === 'pullup'
+      ? concStart.joints.hip.y
+      : exerciseId === 'crunch'
+      ? concStart.joints.wrist.y
+      : concStart.barPosition.y;
+  const extEndY =
+    exerciseId === 'pullup'
+      ? concEnd.joints.hip.y
+      : exerciseId === 'crunch'
+      ? concEnd.joints.wrist.y
+      : concEnd.barPosition.y;
+
+  const externalWorkJ = externalLoadKg * 9.81 * (Math.max(0, extEndY - extStartY) / 100);
+  const totalSysDeltaYCm = Math.max(0, concEnd.com.y - concStart.com.y);
+  const totalSystemWorkJ = (bwKg + externalLoadKg) * 9.81 * (totalSysDeltaYCm / 100);
+  const bodyWorkJ = Math.max(0, totalSystemWorkJ - externalWorkJ);
+  const mechanicalWorkJ = externalWorkJ + bodyWorkJ;
+
+  let stickingPointProgress = frames[startIdx].progress;
+  let stickingPointBarCm = frames[startIdx].metrics.barHeightCm;
   let maxDemand = -1;
 
-  for (let i = 0; i <= 40; i++) {
-    const p = lerp(concentricStart, concentricEnd, i / 40);
-    const f = solveExerciseFrame(exerciseId, anthro, settings, p);
-    const totalTorque = f.torques.reduce((acc, t) => acc + t.torqueNm, 0);
+  for (let i = startIdx; i <= endIdx; i++) {
+    const f = frames[i];
+    let totalTorque = 0;
+    for (let j = 0; j < f.torques.length; j++) {
+      totalTorque += f.torques[j].torqueNm;
+    }
     if (totalTorque > maxDemand) {
       maxDemand = totalTorque;
-      stickingPointProgress = p;
+      stickingPointProgress = f.progress;
       stickingPointBarCm = f.metrics.barHeightCm;
     }
   }
@@ -3092,9 +4271,82 @@ export function analyzeExerciseDynamics(
   return {
     effectiveLoadKg,
     mechanicalWorkJ,
+    externalWorkJ,
+    bodyWorkJ,
     stickingPointProgress,
     stickingPointBarCm,
     peakTorques: torqueMeta,
   };
 }
+
+export interface ManualPoseWorkSummary {
+  mechanicalWorkJ: number;
+  externalWorkJ: number;
+  bodyWorkJ: number;
+  liveRomCm: number;
+  baseHeightCm: number;
+  liveHeightCm: number;
+}
+
+/**
+ * Computes live concentric gravitational work (W = ΔU_ext + ΔU_body) and vertical excursion
+ * for a manually dragged pose relative to the exercise's concentric anchor (lockout for Squat/Bench;
+ * start position for Deadlift/OHP/Pull-up/Crunch).
+ */
+export function computeManualPoseWork(
+  exerciseId: ExerciseId,
+  anthro: Anthropometrics,
+  settings: ExerciseSettings,
+  manualFrame: KinematicFrame
+): ManualPoseWorkSummary {
+  const bwKg = clamp(anthro.bodyWeightKg || 78, 40, 160);
+  const externalLoadKg =
+    exerciseId === 'pullup'
+      ? clamp(settings.pullupAddedKg || 0, 0, 80)
+      : exerciseId === 'crunch'
+      ? clamp(settings.crunchAddedKg || 0, 0, 25)
+      : clamp(settings.barbellLoadKg || 100, 20, 350);
+
+  const baseFrame = solveExerciseFrame(exerciseId, anthro, settings, 0);
+  const isEccentricFirst = exerciseId === 'squat' || exerciseId === 'bench';
+
+  const baseExtY =
+    exerciseId === 'pullup'
+      ? baseFrame.joints.hip.y
+      : exerciseId === 'crunch'
+      ? baseFrame.joints.wrist.y
+      : baseFrame.barPosition.y;
+  const liveExtY =
+    exerciseId === 'pullup'
+      ? manualFrame.joints.hip.y
+      : exerciseId === 'crunch'
+      ? manualFrame.joints.wrist.y
+      : manualFrame.barPosition.y;
+
+  const extDeltaYCm = isEccentricFirst
+    ? Math.max(0, baseExtY - liveExtY)
+    : Math.max(0, liveExtY - baseExtY);
+  const sysDeltaYCm = isEccentricFirst
+    ? Math.max(0, baseFrame.com.y - manualFrame.com.y)
+    : Math.max(0, manualFrame.com.y - baseFrame.com.y);
+
+  const externalWorkJ = externalLoadKg * 9.81 * (extDeltaYCm / 100);
+  const totalSystemWorkJ = (bwKg + externalLoadKg) * 9.81 * (sysDeltaYCm / 100);
+  const bodyWorkJ = Math.max(0, totalSystemWorkJ - externalWorkJ);
+  const mechanicalWorkJ = externalWorkJ + bodyWorkJ;
+
+  const baseHeightCm = baseFrame.metrics.barHeightCm;
+  const liveHeightCm = manualFrame.metrics.barHeightCm;
+  const liveRomCm = Math.abs(liveHeightCm - baseHeightCm);
+
+  return {
+    mechanicalWorkJ,
+    externalWorkJ,
+    bodyWorkJ,
+    liveRomCm,
+    baseHeightCm,
+    liveHeightCm,
+  };
+}
+
 
