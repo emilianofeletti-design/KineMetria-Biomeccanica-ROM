@@ -1,13 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { Flame } from 'lucide-react';
+import { Flame, Info } from 'lucide-react';
 import {
+  INACTIVE_ACTIVATION_THRESHOLD,
   MUSCLE_ROLE_PALETTE,
   MuscleInfo,
   MuscleVisualRole,
+  formatWorkJ,
 } from '../biomechanics/muscles';
 import { ExpandableCard } from './ExpandableCard';
 
 type MuscleFilter = 'all' | MuscleVisualRole;
+type WorkDisplayMode = 'live' | 'rep';
 
 interface MuscleActivationPanelProps {
   muscles: MuscleInfo[];
@@ -17,6 +20,7 @@ interface MuscleActivationPanelProps {
   onHighlightMuscle: (id: string | null) => void;
   expanded?: boolean;
   onToggleExpand?: () => void;
+  compactColumn?: boolean;
 }
 
 const ROLE_SCALES: Array<{
@@ -59,13 +63,24 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
   onHighlightMuscle,
   expanded: controlledExpanded,
   onToggleExpand,
+  compactColumn = false,
 }) => {
   const [filter, setFilter] = useState<MuscleFilter>('all');
+  const [workMode, setWorkMode] = useState<WorkDisplayMode>('live');
   const [internalExpanded, setInternalExpanded] = useState(true);
   const expanded = controlledExpanded ?? internalExpanded;
   const handleToggle = onToggleExpand ?? (() => setInternalExpanded((v) => !v));
 
-  const { counts, visibleMuscles, topSummary } = useMemo(() => {
+  const {
+    counts,
+    visibleMuscles,
+    topSummary,
+    liveTotalWorkJ,
+    repTotalWorkJ,
+    workPhase,
+    isLiveManual,
+    inspectedMuscle,
+  } = useMemo(() => {
     const sorted = [...muscles].sort((a, b) => b.activation - a.activation);
     const countMap: Record<MuscleVisualRole, number> = {
       prime: 0,
@@ -73,20 +88,60 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
       stabilizer: 0,
       inactive: 0,
     };
+    let liveSum = 0;
+    let repSum = 0;
+    let manualFlag = false;
+    let phase: MuscleInfo['workPhase'] = 'concentric';
     for (const m of sorted) {
       countMap[m.visualRole] += 1;
+      liveSum += m.workJ;
+      repSum += m.repWorkJ;
+      if (m.isLiveManualWork) manualFlag = true;
+      phase = m.workPhase;
     }
     const list = filter === 'all' ? sorted : sorted.filter((m) => m.visualRole === filter);
+    const showLive = manualFlag || workMode === 'live';
     const topStr = sorted
       .slice(0, 3)
-      .map((m) => `${m.name} ${m.intensityPercent}%`)
+      .map((m) => {
+        const j = showLive ? m.workJ : m.repWorkJ;
+        return `${m.name} ${m.intensityPercent}% (${formatWorkJ(j, showLive && !manualFlag)})`;
+      })
       .join(' · ');
+
+    const inspected =
+      (highlightedMuscleId ? sorted.find((m) => m.id === highlightedMuscleId) : null) ??
+      list[0] ??
+      sorted[0] ??
+      null;
+
     return {
       counts: countMap,
       visibleMuscles: list,
       topSummary: topStr,
+      liveTotalWorkJ: liveSum,
+      repTotalWorkJ: repSum,
+      workPhase: phase,
+      isLiveManual: manualFlag,
+      inspectedMuscle: inspected,
     };
-  }, [muscles, filter]);
+  }, [muscles, filter, workMode, highlightedMuscleId]);
+
+  const effectiveLiveMode = isLiveManual || workMode === 'live';
+
+  const subtitleText = useMemo(() => {
+    if (isLiveManual) {
+      return `${phaseLabel} · % = coppia istantanea · J = lavoro meccanico posa manuale (${formatWorkJ(liveTotalWorkJ)} tot.)`;
+    }
+    if (workMode === 'live') {
+      const phaseDesc =
+        workPhase === 'eccentric'
+          ? `Eccentrica (frenata): ${formatWorkJ(liveTotalWorkJ, true)} / ${formatWorkJ(repTotalWorkJ)} rip`
+          : `Concentrica: ${formatWorkJ(liveTotalWorkJ, true)} / ${formatWorkJ(repTotalWorkJ)} rip`;
+      return `${phaseLabel} · ${phaseDesc} · % = sforzo istantaneo sul braccio di leva`;
+    }
+    return `${phaseLabel} · Totale ripetizione concentrica (${formatWorkJ(repTotalWorkJ)}) · % = sforzo istantaneo sul braccio di leva`;
+  }, [isLiveManual, workMode, workPhase, liveTotalWorkJ, repTotalWorkJ, phaseLabel]);
 
   const filterTabs: Array<{ id: MuscleFilter; label: string; count: number; dotColor?: string }> = [
     { id: 'all', label: 'Tutti', count: muscles.length },
@@ -101,50 +156,90 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
       id="attivazione-muscolare"
       icon={<Flame className="w-3.5 h-3.5 text-red-600" aria-hidden="true" />}
       title={`Attivazione Muscolare Live · ${exerciseName}`}
-      subtitle={`${phaseLabel} · Intensità calcolata sul braccio di leva istantaneo: più chiaro = basso sforzo, più scuro = picco di coppia.`}
+      subtitle={subtitleText}
       summary={topSummary}
       expanded={expanded}
       onToggle={handleToggle}
+      compact={compactColumn}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-        <div
-          role="tablist"
-          aria-label="Filtra muscoli per ruolo"
-          className="flex flex-wrap items-center bg-slate-100 rounded-lg p-0.5 gap-0.5"
-        >
-          {filterTabs.map((tab) => {
-            const active = filter === tab.id;
-            return (
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 ${
+          compactColumn ? 'pb-2.5' : 'pb-3'
+        } border-b border-slate-100`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            role="tablist"
+            aria-label="Filtra muscoli per ruolo"
+            className="flex flex-wrap items-center bg-slate-100 rounded-lg p-0.5 gap-0.5"
+          >
+            {filterTabs.map((tab) => {
+              const active = filter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter(tab.id)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.dotColor && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: tab.dotColor }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`text-[11px] font-mono tabular-nums ${
+                      active ? 'text-slate-700' : 'text-slate-400'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {!isLiveManual && (
+            <div
+              role="group"
+              aria-label="Modalità calcolo Joule"
+              className="flex items-center bg-slate-100 rounded-lg p-0.5 gap-0.5"
+            >
               <button
-                key={tab.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setFilter(tab.id)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors flex items-center gap-1.5 ${
-                  active
+                aria-pressed={workMode === 'live'}
+                onClick={() => setWorkMode('live')}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  workMode === 'live'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {tab.dotColor && (
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: tab.dotColor }}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{tab.label}</span>
-                <span
-                  className={`text-[11px] font-mono tabular-nums ${
-                    active ? 'text-slate-700' : 'text-slate-400'
-                  }`}
-                >
-                  {tab.count}
-                </span>
+                J Live
               </button>
-            );
-          })}
+              <button
+                type="button"
+                aria-pressed={workMode === 'rep'}
+                onClick={() => setWorkMode('rep')}
+                className={`px-2.5 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+                  workMode === 'rep'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Totale Rip
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px]">
@@ -170,16 +265,24 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
         </div>
       </div>
 
-      {/* Clean Interactive Muscle Grid (zero-pill metadata, role color-coded bars) */}
+      {/* Clean Interactive Muscle Grid (zero-pill metadata, role color-coded bars + Joules) */}
       {visibleMuscles.length === 0 ? (
         <div className="py-6 text-center text-xs text-slate-500">
           Nessun muscolo in questa categoria nella fase corrente ({phaseLabel}).
         </div>
       ) : (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+        <div
+          className={
+            compactColumn
+              ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2 gap-1.5'
+              : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2'
+          }
+        >
           {visibleMuscles.map((m) => {
             const isHighlighted = highlightedMuscleId === m.id;
             const isInactive = m.visualRole === 'inactive';
+            const shownWorkJ = effectiveLiveMode ? m.workJ : m.repWorkJ;
+            const showIsoTag = m.isIsometric && m.activation >= INACTIVE_ACTIVATION_THRESHOLD;
             return (
               <button
                 key={m.id}
@@ -188,7 +291,12 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                 onMouseLeave={() => onHighlightMuscle(null)}
                 onClick={() => onHighlightMuscle(isHighlighted ? null : m.id)}
                 aria-pressed={isHighlighted}
-                className={`text-left rounded-lg border px-3.5 py-2.5 transition-colors flex flex-col gap-2 ${
+                title={`${m.name} — Coppia istantanea: ${Math.round(m.torqueNm)} N·m (${m.intensityPercent}%) · ${
+                  m.isIsometric ? 'Tenuta isometrica (Δθ ≈ 0°)' : `Escursione articolare: ${m.romDeg}°`
+                } · Lavoro: ${formatWorkJ(shownWorkJ, effectiveLiveMode && !isLiveManual)} (${m.workSharePct}% del totale)`}
+                className={`text-left rounded-lg border transition-colors flex flex-col ${
+                  compactColumn ? 'px-2.5 py-2 gap-1.5' : 'px-3.5 py-2.5 gap-2'
+                } ${
                   isHighlighted
                     ? 'bg-slate-50 border-slate-900'
                     : isInactive
@@ -196,7 +304,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                     : 'bg-white border-slate-200/80 hover:border-slate-300 hover:bg-slate-50/50'
                 }`}
               >
-                <div className="flex items-baseline justify-between gap-2">
+                <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span
@@ -214,16 +322,33 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                     </div>
                     <div className="text-[11px] text-slate-500 truncate mt-0.5">
                       <span>{m.roleLabel}</span>
+                      {showIsoTag && (
+                        <span className="text-slate-500"> · Isometrico</span>
+                      )}
                       <span aria-hidden="true"> · </span>
                       <span className="italic text-slate-400">{m.latinName}</span>
                     </div>
                   </div>
-                  <span
-                    className="text-sm font-mono font-bold tabular-nums shrink-0"
-                    style={{ color: m.visualRole === 'inactive' ? '#78716C' : m.strokeColor }}
-                  >
-                    {m.intensityPercent}%
-                  </span>
+                  <div className="flex flex-col items-end shrink-0 leading-tight">
+                    <span
+                      className="text-sm font-mono font-bold tabular-nums"
+                      style={{ color: m.visualRole === 'inactive' ? '#78716C' : m.strokeColor }}
+                    >
+                      {m.intensityPercent}%
+                    </span>
+                    <span
+                      className={`text-[11px] font-mono font-medium tabular-nums mt-0.5 ${
+                        shownWorkJ < -0.05 ? 'text-amber-700' : 'text-slate-600'
+                      }`}
+                    >
+                      {formatWorkJ(shownWorkJ, effectiveLiveMode && !isLiveManual)}
+                      {showIsoTag && m.torqueNm >= 5 ? (
+                        <span className="text-slate-400 font-normal"> · {Math.round(m.torqueNm)} N·m</span>
+                      ) : m.workSharePct >= 1 ? (
+                        <span className="text-slate-400 font-normal"> · {m.workSharePct}%</span>
+                      ) : null}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
@@ -238,6 +363,53 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
               </button>
             );
           })}
+        </div>
+      )}
+
+      {/* Scientific Formula Breakdown Inspector + Methodology Note */}
+      {inspectedMuscle && (
+        <div
+          className={`${
+            compactColumn ? 'mt-2 pt-2.5' : 'mt-3 pt-3'
+          } border-t border-slate-100 flex flex-col gap-1.5 text-[11px]`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-slate-700">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-semibold text-slate-900">{inspectedMuscle.name}:</span>
+              <span className="font-mono tabular-nums text-slate-800">
+                Coppia {Math.round(inspectedMuscle.torqueNm)} N·m
+              </span>
+              <span aria-hidden="true" className="text-slate-400">×</span>
+              <span className="font-mono tabular-nums text-slate-800">
+                {inspectedMuscle.isIsometric
+                  ? 'Tenuta isometrica (Δθ ≈ 0°)'
+                  : `Escursione ${inspectedMuscle.romDeg}°`}
+              </span>
+              <span aria-hidden="true" className="text-slate-400">=</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatWorkJ(
+                  effectiveLiveMode ? inspectedMuscle.workJ : inspectedMuscle.repWorkJ,
+                  effectiveLiveMode && !isLiveManual
+                )}
+              </span>
+              {!isLiveManual && workMode === 'live' && (
+                <span className="font-mono tabular-nums text-slate-500">
+                  (su {formatWorkJ(inspectedMuscle.repWorkJ)}/rip · {inspectedMuscle.workSharePct}%)
+                </span>
+              )}
+            </div>
+            {inspectedMuscle.mechanicalFactorNote && (
+              <span className="text-slate-500">{inspectedMuscle.mechanicalFactorNote}</span>
+            )}
+          </div>
+          <div className="flex items-start gap-1.5 text-slate-400 leading-relaxed">
+            <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              Modello segmentale di Winter (2009) e dinamica inversa (W = ∫ τ·dθ): i Joule indicano il{' '}
+              <strong className="font-medium text-slate-500">lavoro meccanico netto</strong> su carico e segmenti corporei
+              (+ concentrica, − eccentrica; non rappresentano kcal metaboliche). Gli stabilizzatori isometrici (Δθ ≈ 0°) sostengono alta tensione in N·m con lavoro meccanico minimo.
+            </span>
+          </div>
         </div>
       )}
     </ExpandableCard>

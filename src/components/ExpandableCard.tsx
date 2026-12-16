@@ -13,6 +13,7 @@ interface ExpandableCardProps {
   children: React.ReactNode;
   className?: string;
   bodyClassName?: string;
+  compact?: boolean;
 }
 
 export const ExpandableCard: React.FC<ExpandableCardProps> = ({
@@ -27,6 +28,7 @@ export const ExpandableCard: React.FC<ExpandableCardProps> = ({
   children,
   className = '',
   bodyClassName = '',
+  compact = false,
 }) => {
   const contentId = useId();
 
@@ -35,7 +37,7 @@ export const ExpandableCard: React.FC<ExpandableCardProps> = ({
       id={id}
       className={`bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col ${className}`}
     >
-      <div className="px-5 py-4 flex items-center justify-between gap-3">
+      <div className={`${compact ? 'px-4 py-3' : 'px-5 py-4'} flex items-center justify-between gap-3`}>
         <button
           type="button"
           onClick={onToggle}
@@ -77,7 +79,9 @@ export const ExpandableCard: React.FC<ExpandableCardProps> = ({
       {expanded && (
         <div
           id={contentId}
-          className={`px-5 pb-5 pt-4 border-t border-slate-100 flex flex-col gap-4 ${bodyClassName}`}
+          className={`${
+            compact ? 'px-4 pb-4 pt-3 gap-3' : 'px-5 pb-5 pt-4 gap-4'
+          } border-t border-slate-100 flex flex-col ${bodyClassName}`}
         >
           {children}
         </div>

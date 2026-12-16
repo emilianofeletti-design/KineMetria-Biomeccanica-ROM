@@ -1601,7 +1601,9 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
   return (
     <div
       className={`relative w-full ${
-        isWide ? 'h-[580px] lg:h-[660px]' : 'h-[540px] lg:h-[580px]'
+        isWide
+          ? 'h-[520px] lg:h-[clamp(540px,calc(100vh-11.5rem),860px)]'
+          : 'h-[480px] lg:h-[clamp(500px,calc(100vh-13.5rem),800px)]'
       } bg-[#F1F5F9] overflow-hidden select-none`}
     >
       {/* Dedicated Isolated WebGL Canvas Mount */}

@@ -480,7 +480,7 @@ export default function App() {
     <div className="min-h-screen bg-[#F4F6F9] text-slate-900 flex flex-col">
       {/* Top Bar Contract: strictly 3 zones separated by gap-8 */}
       <header className="bg-white/95 backdrop-blur-sm border-b border-slate-200 sticky top-0 z-30">
-        <div className="max-w-[1440px] mx-auto px-5 sm:px-6 h-14 flex items-center justify-between gap-8">
+        <div className="w-full mx-auto px-4 sm:px-5 lg:px-6 h-12 flex items-center justify-between gap-8">
           {/* Zone 1: Brand wordmark */}
           <a
             href="#simulatore"
@@ -558,12 +558,12 @@ export default function App() {
       {/* Main Workspace */}
       <main
         id="simulatore"
-        className="max-w-[1440px] w-full mx-auto px-5 sm:px-6 py-5 flex flex-col gap-5 flex-1"
+        className="w-full mx-auto px-4 sm:px-5 lg:px-6 py-3.5 flex flex-col gap-3.5 flex-1"
       >
         {/* Workspace Title + Exercise Selector */}
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
+            <h1 className="text-xl lg:text-2xl font-bold text-slate-900 tracking-tight">
               Calcolo ROM & Cinematica Articolare
             </h1>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 mt-1">
@@ -612,22 +612,22 @@ export default function App() {
 
         {/* Unified Hairline-Divided KPI Strip (clean 1-surface metric ribbon) */}
         <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-2 md:grid-cols-5 divide-y md:divide-y-0 md:divide-x divide-slate-200/80">
-          <div className="px-4 py-3">
+          <div className="px-3.5 py-2">
             <div className="text-[11px] font-medium text-slate-500">
               {manualWork ? 'ROM Verticale (Live)' : 'ROM Verticale Netto'}
             </div>
-            <div className="text-xl font-mono font-bold tabular-nums text-blue-600 mt-0.5">
+            <div className="text-lg lg:text-xl font-mono font-bold tabular-nums text-blue-600 mt-0.5">
               {(manualWork ? manualWork.liveRomCm : analysis.totalRomCm).toFixed(1)}
               <span className="text-xs font-normal text-slate-400 ml-1">cm</span>
             </div>
           </div>
 
-          <div className="px-4 py-3">
+          <div className="px-3.5 py-2">
             <div className="text-[11px] font-medium text-slate-500">
               {exerciseId === 'crunch' ? 'Sollevamento Spalle' : 'Escursione Quota'}
               {manualWork ? ' (Live)' : ''}
             </div>
-            <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+            <div className="text-lg lg:text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
               {Math.min(
                 manualWork ? manualWork.baseHeightCm : analysis.startHeightCm,
                 manualWork ? manualWork.liveHeightCm : analysis.peakHeightCm
@@ -647,11 +647,11 @@ export default function App() {
             const extJ = Math.round(rawExtJ);
             const bodyJ = Math.max(0, totalJ - extJ);
             return (
-              <div className="px-4 py-3">
+              <div className="px-3.5 py-2">
                 <div className="text-[11px] font-medium text-slate-500">
                   {manualWork ? 'Lavoro Concentrico (Live)' : 'Lavoro Concentrico'}
                 </div>
-                <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+                <div className="text-lg lg:text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
                   {totalJ}
                   <span className="text-xs font-normal text-slate-400 ml-1">J</span>
                 </div>
@@ -665,11 +665,11 @@ export default function App() {
           })()}
 
           {liveFrame.angles.slice(0, 2).map((ang) => (
-            <div key={ang.id} className="px-4 py-3">
+            <div key={ang.id} className="px-3.5 py-2">
               <div className="text-[11px] font-medium text-slate-500 truncate">
                 {ang.label} (Live)
               </div>
-              <div className="text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
+              <div className="text-lg lg:text-xl font-mono font-bold tabular-nums text-slate-900 mt-0.5">
                 {ang.degrees.toFixed(1)}
                 <span className="text-xs font-normal text-slate-400 ml-1">°</span>
               </div>
@@ -677,129 +677,154 @@ export default function App() {
           ))}
         </div>
 
-        {/* Asymmetric Split Console: Unified Sticky Inspector Deck (Left) + Viewport & Muscles (Right) */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Left Sticky Inspector Deck (stacks cleanly below stage when wide view is active) */}
-          <aside
-            id="pannello-controllo"
-            aria-label="Ispettore configurazione biomeccanica"
-            className={`bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col ${
-              isStageWide
-                ? 'lg:col-span-12 order-2'
-                : 'lg:col-span-4 lg:sticky lg:top-[4.25rem]'
-            }`}
-          >
-            {/* 2-Tab Switcher + Collapse Toggle */}
-            <div className="flex items-stretch border-b border-slate-200 bg-slate-50/70">
-              <div
-                role="tablist"
-                aria-label="Pannello configurazione"
-                className="grid grid-cols-2 flex-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inspectorTab === 'setup'}
-                  onClick={() => {
-                    setInspectorTab('setup');
-                    setInspectorExpanded(true);
-                  }}
-                  className={`flex items-center justify-center gap-2 py-3 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
-                    inspectorTab === 'setup'
-                      ? 'border-blue-600 text-blue-700 bg-white'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-                  Assetto Esercizio
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={inspectorTab === 'anthro'}
-                  onClick={() => {
-                    setInspectorTab('anthro');
-                    setInspectorExpanded(true);
-                  }}
-                  className={`flex items-center justify-center gap-2 py-3 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
-                    inspectorTab === 'anthro'
-                      ? 'border-blue-600 text-blue-700 bg-white'
-                      : 'border-transparent text-slate-500 hover:text-slate-900'
-                  }`}
-                >
-                  <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-                  Misure Corporee
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInspectorExpanded((v) => !v)}
-                aria-expanded={inspectorExpanded}
-                aria-label={
-                  inspectorExpanded
-                    ? 'Comprimi pannello configurazione'
-                    : 'Espandi pannello configurazione'
-                }
-                title={inspectorExpanded ? 'Comprimi pannello' : 'Espandi pannello'}
-                className="px-3 border-l border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-colors flex items-center justify-center shrink-0"
-              >
-                <ChevronDown
-                  className={`w-4 h-4 transition-transform duration-150 ${
-                    inspectorExpanded ? 'rotate-180' : ''
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
-            </div>
-
-            {inspectorExpanded ? (
-              <div
-                className={`p-5 kin-scroll ${
-                  isStageWide ? '' : 'lg:max-h-[calc(100vh-8.25rem)] lg:overflow-y-auto'
-                }`}
-              >
-                {inspectorTab === 'setup' ? (
-                  <ExerciseSetupPanel
-                    exerciseId={exerciseId}
-                    exerciseName={analysis.name}
-                    anthro={anthro}
-                    settings={settings}
-                    onSettingsChange={handleSettingsChangeFromPanel}
-                    ghostOptions={ghostOptions}
-                    activeGhostId={activeGhostId}
-                    onSelectGhost={setActiveGhostForExercise}
-                  />
-                ) : (
-                  <AnthropometryPanel
-                    value={anthro}
-                    onChange={handleAnthroChange}
-                    onReset={handleResetAnthro}
-                  />
-                )}
-              </div>
-            ) : (
-              <div className="px-4 py-2.5 text-xs text-slate-500 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {inspectorTab === 'setup' ? analysis.name : 'Antropometria'} ·{' '}
-                  <span className="font-mono tabular-nums text-slate-700">
-                    {anthro.heightCm} cm · {anthro.bodyWeightKg} kg
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setInspectorExpanded(true)}
-                  className="text-blue-700 font-medium hover:underline underline-offset-2"
-                >
-                  Espandi parametri
-                </button>
-              </div>
-            )}
-          </aside>
-
-          {/* Right Stage + Live Muscle Telemetry */}
+        {/* Asymmetric Split Console: Inspector + Live Muscles (Left) + Sticky 3D Stage (Right) */}
+        <div
+          className={`grid grid-cols-1 gap-4 items-start ${
+            isStageWide
+              ? ''
+              : 'lg:grid-cols-[400px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)] 2xl:grid-cols-[520px_minmax(0,1fr)]'
+          }`}
+        >
+          {/* Left Deck: Assetto/Misure + Attivazione Muscolare (stacks cleanly side-by-side below stage when wide view is active) */}
           <div
-            className={`flex flex-col gap-5 ${
-              isStageWide ? 'lg:col-span-12 order-1' : 'lg:col-span-8'
+            className={
+              isStageWide
+                ? 'order-2 grid grid-cols-1 lg:grid-cols-[420px_minmax(0,1fr)] xl:grid-cols-[460px_minmax(0,1fr)] gap-4 items-start'
+                : 'flex flex-col gap-3.5'
+            }
+          >
+            <aside
+              id="pannello-controllo"
+              aria-label="Ispettore configurazione biomeccanica"
+              className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
+            >
+              {/* 2-Tab Switcher + Collapse Toggle */}
+              <div className="flex items-stretch border-b border-slate-200 bg-slate-50/70">
+                <div
+                  role="tablist"
+                  aria-label="Pannello configurazione"
+                  className="grid grid-cols-2 flex-1"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inspectorTab === 'setup'}
+                    onClick={() => {
+                      setInspectorTab('setup');
+                      setInspectorExpanded(true);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                      inspectorTab === 'setup'
+                        ? 'border-blue-600 text-blue-700 bg-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                    Assetto Esercizio
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inspectorTab === 'anthro'}
+                    onClick={() => {
+                      setInspectorTab('anthro');
+                      setInspectorExpanded(true);
+                    }}
+                    className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                      inspectorTab === 'anthro'
+                        ? 'border-blue-600 text-blue-700 bg-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+                    Misure Corporee
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInspectorExpanded((v) => !v)}
+                  aria-expanded={inspectorExpanded}
+                  aria-label={
+                    inspectorExpanded
+                      ? 'Comprimi pannello configurazione'
+                      : 'Espandi pannello configurazione'
+                  }
+                  title={inspectorExpanded ? 'Comprimi pannello' : 'Espandi pannello'}
+                  className="px-3 border-l border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-100/80 transition-colors flex items-center justify-center shrink-0"
+                >
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-150 ${
+                      inspectorExpanded ? 'rotate-180' : ''
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+
+              {inspectorExpanded ? (
+                <div
+                  className={`p-4 kin-scroll ${
+                    isStageWide ? '' : 'lg:max-h-[40vh] lg:overflow-y-auto'
+                  }`}
+                >
+                  {inspectorTab === 'setup' ? (
+                    <ExerciseSetupPanel
+                      exerciseId={exerciseId}
+                      exerciseName={analysis.name}
+                      anthro={anthro}
+                      settings={settings}
+                      onSettingsChange={handleSettingsChangeFromPanel}
+                      ghostOptions={ghostOptions}
+                      activeGhostId={activeGhostId}
+                      onSelectGhost={setActiveGhostForExercise}
+                    />
+                  ) : (
+                    <AnthropometryPanel
+                      value={anthro}
+                      onChange={handleAnthroChange}
+                      onReset={handleResetAnthro}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="px-4 py-2.5 text-xs text-slate-500 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {inspectorTab === 'setup' ? analysis.name : 'Antropometria'} ·{' '}
+                    <span className="font-mono tabular-nums text-slate-700">
+                      {anthro.heightCm} cm · {anthro.bodyWeightKg} kg
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInspectorExpanded(true)}
+                    className="text-blue-700 font-medium hover:underline underline-offset-2"
+                  >
+                    Espandi parametri
+                  </button>
+                </div>
+              )}
+            </aside>
+
+            <div>
+              <MuscleActivationPanel
+                muscles={liveMuscles}
+                exerciseName={analysis.name}
+                phaseLabel={liveFrame.phaseLabel}
+                highlightedMuscleId={highlightedMuscleId}
+                onHighlightMuscle={setHighlightedMuscleId}
+                expanded={musclesExpanded}
+                onToggleExpand={handleToggleMuscles}
+                compactColumn={!isStageWide}
+              />
+            </div>
+          </div>
+
+          {/* Right Sticky 3D Stage */}
+          <div
+            className={`flex flex-col gap-3.5 ${
+              isStageWide
+                ? 'order-1'
+                : 'lg:sticky lg:top-[3.5rem]'
             }`}
           >
             <MannequinStage
@@ -831,16 +856,6 @@ export default function App() {
               expanded={stageExpanded}
               onToggleExpand={() => setStageExpanded((v) => !v)}
             />
-
-            <MuscleActivationPanel
-              muscles={liveMuscles}
-              exerciseName={analysis.name}
-              phaseLabel={liveFrame.phaseLabel}
-              highlightedMuscleId={highlightedMuscleId}
-              onHighlightMuscle={setHighlightedMuscleId}
-              expanded={musclesExpanded}
-              onToggleExpand={handleToggleMuscles}
-            />
           </div>
         </div>
 
@@ -867,8 +882,8 @@ export default function App() {
         />
       </main>
 
-      <footer className="border-t border-slate-200 bg-white mt-6">
-        <div className="max-w-[1440px] mx-auto px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
+      <footer className="border-t border-slate-200 bg-white mt-4">
+        <div className="w-full mx-auto px-4 sm:px-5 lg:px-6 py-3 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
           <span>KineMetria · Modello cinematico 3D su misure antropometriche reali</span>
           <span>Unità metriche (cm, °, N·m) · Spazio: Play/Pausa · ←/→: ±5%</span>
         </div>

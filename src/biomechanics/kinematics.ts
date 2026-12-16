@@ -2066,12 +2066,16 @@ function solveBenchFrame(
     (anthro.forearmCm * 0.2 + lateralDelta * 0.25) *
       Math.sin(clamp(180 - elbowFlexDeg, 0, 150) * DEG_TO_RAD);
 
+  const armShoulderMassKg = 0.072 * bwKg;
+  const armElbowMassKg = 0.025 * bwKg;
   const torques: JointTorque[] = [
     {
       id: 'shoulder',
       label: 'Spalla (Flessione / Add.)',
       torqueNm:
-        ((barLoadKg * 9.81 * shoulderMomentArmCm) / 100) * concentricBoost * flareStressMult,
+        (((barLoadKg + armShoulderMassKg) * 9.81 * shoulderMomentArmCm) / 100) *
+        concentricBoost *
+        flareStressMult,
       momentArmCm: shoulderMomentArmCm,
       color: '#059669',
     },
@@ -2079,7 +2083,9 @@ function solveBenchFrame(
       id: 'elbow',
       label: 'Gomito (Tricipiti)',
       torqueNm:
-        ((barLoadKg * 9.81 * elbowMomentArmCm) / 100) * concentricBoost * stackStressMult,
+        (((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100) *
+        concentricBoost *
+        stackStressMult,
       momentArmCm: elbowMomentArmCm,
       color: '#2563EB',
     },
@@ -2778,18 +2784,22 @@ function solveOhpFrame(
     (anthro.forearmCm * 0.16 + lateralDelta * 0.2) *
       Math.sin(clamp(180 - elbowFlexDeg, 0, 150) * DEG_TO_RAD);
 
+  const armShoulderMassKg = 0.072 * bwKg;
+  const armElbowMassKg = 0.025 * bwKg;
   const torques: JointTorque[] = [
     {
       id: 'shoulder',
       label: 'Spalla (Deltoide Ant.)',
-      torqueNm: ((barLoadKg * 9.81 * shoulderMomentArmCm) / 100) * concentricBoost,
+      torqueNm:
+        (((barLoadKg + armShoulderMassKg) * 9.81 * shoulderMomentArmCm) / 100) * concentricBoost,
       momentArmCm: shoulderMomentArmCm,
       color: '#059669',
     },
     {
       id: 'elbow',
       label: 'Gomito (Tricipiti)',
-      torqueNm: ((barLoadKg * 9.81 * elbowMomentArmCm) / 100) * concentricBoost,
+      torqueNm:
+        (((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100) * concentricBoost,
       momentArmCm: elbowMomentArmCm,
       color: '#2563EB',
     },

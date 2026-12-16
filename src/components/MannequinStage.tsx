@@ -138,7 +138,7 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
   return (
     <div className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
       {/* Unified Single-Row 3D Stage Control Bar (Anatomical Layer + Visual Overlays) */}
-      <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2.5">
+      <div className="px-3.5 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           {/* 3D Anatomical Layer Switcher (Écorché / X-Ray / Scheletro) */}
           <div
@@ -329,7 +329,7 @@ export const MannequinStage: React.FC<MannequinStageProps> = ({
         </div>
 
         {/* Precision Playback & Frame-Stepping Transport Bar */}
-        <div className="px-4 py-3 bg-white flex flex-wrap items-center justify-between gap-3">
+        <div className="px-3.5 py-2.5 bg-white flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-1.5">
             <button
               type="button"

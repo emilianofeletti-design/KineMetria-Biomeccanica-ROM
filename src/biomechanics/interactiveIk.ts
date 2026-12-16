@@ -1157,18 +1157,20 @@ function buildInteractiveTelemetry(
       (anthro.forearmCm * 0.2 + lateralDelta * 0.25) *
         Math.sin(clamp(180 - elbowDegMeasured, 0, 150) * DEG_TO_RAD);
 
+    const armShoulderMassKg = 0.072 * bwKg;
+    const armElbowMassKg = 0.025 * bwKg;
     torques = [
       {
         id: 'shoulder',
         label: 'Spalla (Flessione / Add.)',
-        torqueNm: (barLoadKg * 9.81 * shoulderMomentArmCm) / 100,
+        torqueNm: ((barLoadKg + armShoulderMassKg) * 9.81 * shoulderMomentArmCm) / 100,
         momentArmCm: shoulderMomentArmCm,
         color: '#059669',
       },
       {
         id: 'elbow',
         label: 'Gomito (Tricipiti)',
-        torqueNm: (barLoadKg * 9.81 * elbowMomentArmCm) / 100,
+        torqueNm: ((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100,
         momentArmCm: elbowMomentArmCm,
         color: '#2563EB',
       },
@@ -1184,18 +1186,20 @@ function buildInteractiveTelemetry(
       (anthro.forearmCm * 0.16 + lateralDelta * 0.2) *
         Math.sin(clamp(180 - elbowDegMeasured, 0, 150) * DEG_TO_RAD);
 
+    const armShoulderMassKg = 0.072 * bwKg;
+    const armElbowMassKg = 0.025 * bwKg;
     torques = [
       {
         id: 'shoulder',
         label: 'Spalla (Deltoide Ant.)',
-        torqueNm: (barLoadKg * 9.81 * shoulderMomentArmCm) / 100,
+        torqueNm: ((barLoadKg + armShoulderMassKg) * 9.81 * shoulderMomentArmCm) / 100,
         momentArmCm: shoulderMomentArmCm,
         color: '#059669',
       },
       {
         id: 'elbow',
         label: 'Gomito (Tricipiti)',
-        torqueNm: (barLoadKg * 9.81 * elbowMomentArmCm) / 100,
+        torqueNm: ((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100,
         momentArmCm: elbowMomentArmCm,
         color: '#2563EB',
       },
