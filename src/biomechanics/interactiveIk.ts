@@ -1347,9 +1347,10 @@ function buildInteractiveTelemetry(
 
   if (exerciseId === 'bench') {
     const anchor = getBenchChestAnchor(anthro, settings);
-    lumbarCurveOffsetCm = -anchor.spineArchCm;
-    thoracicCurveOffsetCm = -anchor.spineArchCm * 0.82;
-    spineFlexionDeg = -(anchor.spineArchCm / 8.8) * 32;
+    const hipLiftCm = Math.max(0, hip.y - anchor.hipYCm);
+    lumbarCurveOffsetCm = -(anchor.spineArchCm + hipLiftCm * 0.38);
+    thoracicCurveOffsetCm = -(anchor.spineArchCm * 0.82 + hipLiftCm * 0.14);
+    spineFlexionDeg = -((anchor.spineArchCm + hipLiftCm * 0.45) / 8.8) * 32;
     const shMobDeg = clamp(settings.shoulderMobilityDeg ?? 180, 145, 185);
     shoulderMobDeficit = Math.max(0, 165 - shMobDeg) * depthFactor;
   } else if (exerciseId === 'crunch') {
@@ -1452,6 +1453,18 @@ function buildInteractiveTelemetry(
       level: shoulderFlexDeg > 87 ? 'high' : 'caution',
       stressDeltaLabel: 'Impingement Elevato',
       note: 'Gomiti troppo aperti rispetto al busto: riduci l’angolo portando il bilanciere verso lo sterno inferiore.',
+    };
+  } else if (
+    exerciseId === 'bench' &&
+    hip.y - getBenchChestAnchor(anthro, settings).hipYCm >= 3.0
+  ) {
+    const benchHipLift = hip.y - getBenchChestAnchor(anthro, settings).hipYCm;
+    jointStress = {
+      jointLabel: 'Lombare & Bacino (Ponte)',
+      faultLabel: 'Glutei Sollevati dalla Panca',
+      level: benchHipLift >= 6.5 ? 'high' : 'caution',
+      stressDeltaLabel: `Bridge +${benchHipLift.toFixed(1)} cm`,
+      note: 'Spalle ancorate ma bacino sollevato dal cuscino: gli erettori spinali lavorano in iperestensione a ponte. Riappoggia i glutei per una spinta valida.',
     };
   } else if (
     exerciseId === 'squat' &&
@@ -1814,10 +1827,15 @@ export function solveInteractiveDrag(
     let desired = clampToCircle(shoulder, targetSagCm, neckLen);
     if (exerciseId === 'bench') {
       const anchor = getBenchChestAnchor(anthro, settings);
+      shoulder = {
+        x: clamp(shoulder.x, anchor.shoulderXCm - 5, anchor.shoulderXCm + 3),
+        y: anchor.shoulderYCm,
+      };
+      desired = clampToCircle(shoulder, targetSagCm, neckLen);
       desired.x = Math.max(shoulder.x + 6, desired.x);
-      desired.y = Math.max(anchor.benchHeightCm + 8.5, desired.y);
+      desired.y = clamp(desired.y, anchor.benchHeightCm + 9.2, anchor.shoulderYCm + 7.5);
       desired = pushHeadClearOfBar(shoulder, desired, barPosition, neckLen, anthro.heightCm, { x: 1, y: -1 });
-      desired.y = Math.max(anchor.benchHeightCm + 8.5, desired.y);
+      desired.y = clamp(desired.y, anchor.benchHeightCm + 9.2, anchor.shoulderYCm + 7.5);
       desired = clampToCircle(shoulder, desired, neckLen);
     } else if (exerciseId === 'crunch') {
       const matTopY = 2.0;
@@ -2669,43 +2687,63 @@ export function solveInteractiveDrag(
       anchor.shoulderXCm - anchor.hipXCm,
       anchor.shoulderYCm - anchor.hipYCm
     );
+    const maxHipY = Math.min(anchor.benchHeightCm + 18.5, 7 + effFemur + effTibia - 1.5);
+    const minHipY = Math.min(anchor.hipYCm, maxHipY);
+
+    // Keep scapulae/shoulders firmly anchored onto the bench pad surface (no floating upper torso!)
+    shoulder = {
+      x: clamp(shoulder.x, anchor.shoulderXCm - 5, anchor.shoulderXCm + 3),
+      y: anchor.shoulderYCm,
+    };
+
+    const syncBenchLegsForHip = (hp: Point2D) => {
+      const maxAnkleSpanX = Math.sqrt(
+        Math.max(1, (effFemur + effTibia - 0.5) ** 2 - (hp.y - 7) ** 2)
+      );
+      const minAnkleSpanX =
+        Math.abs(effFemur - effTibia) > Math.abs(hp.y - 7)
+          ? Math.sqrt((Math.abs(effFemur - effTibia) + 0.5) ** 2 - (hp.y - 7) ** 2)
+          : 0;
+      const curSpanX = hp.x - ankle.x;
+      const clampedSpanX = clamp(curSpanX, minAnkleSpanX, maxAnkleSpanX);
+      ankle = { x: hp.x - clampedSpanX, y: 7 };
+      knee = solveTwoLinkIK(hp, ankle, effFemur, effTibia, -1);
+      footHeel = { x: ankle.x + 5, y: 0 };
+      footToe = { x: ankle.x - 15, y: 0 };
+    };
 
     if (jointId === 'shoulder') {
-      const shY = clamp(targetSagCm.y, anchor.benchHeightCm + 6.5, anchor.benchHeightCm + 16.5);
-      const dxTorso = Math.sqrt(Math.max(100, benchTorsoLen * benchTorsoLen - (shY - hip.y) ** 2));
+      // Allow slight horizontal scapular retraction/slide along the bench pad while keeping shoulders planted at anchor.shoulderYCm
+      const nextShX = clamp(targetSagCm.x, anchor.shoulderXCm - 5, anchor.shoulderXCm + 3);
       shoulder = {
-        x: hip.x + dxTorso,
-        y: shY,
+        x: nextShX,
+        y: anchor.shoulderYCm,
       };
-      updateHeadFromTorso(shoulder, hip);
-    } else if (jointId === 'hip') {
-      const maxHipY = Math.min(anchor.benchHeightCm + 14.5, 7 + effFemur + effTibia - 1.5);
-      const hpY = clamp(targetSagCm.y, Math.min(anchor.benchHeightCm + 6.5, maxHipY), maxHipY);
+      const hpY = clamp(hip.y, minHipY, maxHipY);
       const dxTorso = Math.sqrt(Math.max(100, benchTorsoLen * benchTorsoLen - (shoulder.y - hpY) ** 2));
       hip = {
         x: shoulder.x - dxTorso,
         y: hpY,
       };
       updateHeadFromTorso(shoulder, hip);
-      const maxAnkleSpanX = Math.sqrt(
-        Math.max(1, (effFemur + effTibia - 0.5) ** 2 - (hip.y - 7) ** 2)
-      );
-      const minAnkleSpanX =
-        Math.abs(effFemur - effTibia) > Math.abs(hip.y - 7)
-          ? Math.sqrt((Math.abs(effFemur - effTibia) + 0.5) ** 2 - (hip.y - 7) ** 2)
-          : 0;
-      const curSpanX = hip.x - ankle.x;
-      const clampedSpanX = clamp(curSpanX, minAnkleSpanX, maxAnkleSpanX);
-      ankle = { x: hip.x - clampedSpanX, y: 7 };
-      knee = solveTwoLinkIK(hip, ankle, effFemur, effTibia, -1);
-      footHeel = { x: ankle.x + 5, y: 0 };
-      footToe = { x: ankle.x - 15, y: 0 };
-    } else if (jointId === 'knee') {
-      const maxHipY = Math.min(anchor.benchHeightCm + 14.5, 7 + effFemur + effTibia - 1.5);
+      syncBenchLegsForHip(hip);
+    } else if (jointId === 'hip') {
+      const hpY = clamp(targetSagCm.y, minHipY, maxHipY);
+      const dxTorso = Math.sqrt(Math.max(100, benchTorsoLen * benchTorsoLen - (shoulder.y - hpY) ** 2));
       hip = {
-        x: hip.x,
-        y: clamp(hip.y, Math.min(anchor.benchHeightCm + 6.5, maxHipY), maxHipY),
+        x: shoulder.x - dxTorso,
+        y: hpY,
       };
+      updateHeadFromTorso(shoulder, hip);
+      syncBenchLegsForHip(hip);
+    } else if (jointId === 'knee') {
+      const hpY = clamp(hip.y, minHipY, maxHipY);
+      const dxTorso = Math.sqrt(Math.max(100, benchTorsoLen * benchTorsoLen - (shoulder.y - hpY) ** 2));
+      hip = {
+        x: shoulder.x - dxTorso,
+        y: hpY,
+      };
+      updateHeadFromTorso(shoulder, hip);
       // Anatomical supine knee hinge: knee must stay at or ABOVE the straight hip->floor line (never bends backward!)
       const straightKneeY = hip.y - (hip.y - 7) * (effFemur / (effFemur + effTibia));
       const minKneeY = Math.max(straightKneeY + 1.2, hip.y - effFemur * 0.86);
@@ -2737,6 +2775,15 @@ export function solveInteractiveDrag(
       }
       footHeel = { x: ankle.x + 5, y: 0 };
       footToe = { x: ankle.x - 15, y: 0 };
+    } else {
+      const hpY = clamp(hip.y, minHipY, maxHipY);
+      const dxTorso = Math.sqrt(Math.max(100, benchTorsoLen * benchTorsoLen - (shoulder.y - hpY) ** 2));
+      hip = {
+        x: shoulder.x - dxTorso,
+        y: hpY,
+      };
+      updateHeadFromTorso(shoulder, hip);
+      syncBenchLegsForHip(hip);
     }
 
     // Iterate barbell surface clamp + shoulder reach annulus so bar NEVER enters chest/head/abdomen/legs

@@ -5,6 +5,8 @@ import {
   MUSCLE_ROLE_PALETTE,
   MuscleInfo,
   MuscleVisualRole,
+  formatForceN,
+  formatTorqueNm,
   formatWorkJ,
 } from '../biomechanics/muscles';
 import { ExpandableCard } from './ExpandableCard';
@@ -105,7 +107,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
       .slice(0, 3)
       .map((m) => {
         const j = showLive ? m.workJ : m.repWorkJ;
-        return `${m.name} ${m.intensityPercent}% (${formatWorkJ(j, showLive && !manualFlag)})`;
+        return `${m.name} ${formatTorqueNm(m.torqueNm)} · ${formatWorkJ(j, showLive && !manualFlag)}`;
       })
       .join(' · ');
 
@@ -131,16 +133,16 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
 
   const subtitleText = useMemo(() => {
     if (isLiveManual) {
-      return `${phaseLabel} · % = coppia istantanea · J = lavoro meccanico posa manuale (${formatWorkJ(liveTotalWorkJ)} tot.)`;
+      return `${phaseLabel} · N·m = coppia muscolo (Line of Pull + leva interna) · J = posa manuale (${formatWorkJ(liveTotalWorkJ)} tot.)`;
     }
     if (workMode === 'live') {
       const phaseDesc =
         workPhase === 'eccentric'
-          ? `Eccentrica (frenata): ${formatWorkJ(liveTotalWorkJ, true)} / ${formatWorkJ(repTotalWorkJ)} rip`
+          ? `Eccentrica: ${formatWorkJ(liveTotalWorkJ, true)} / ${formatWorkJ(repTotalWorkJ)} rip`
           : `Concentrica: ${formatWorkJ(liveTotalWorkJ, true)} / ${formatWorkJ(repTotalWorkJ)} rip`;
-      return `${phaseLabel} · ${phaseDesc} · % = sforzo istantaneo sul braccio di leva`;
+      return `${phaseLabel} · ${phaseDesc} · N·m = coppia muscolo istantanea (LoP + braccio interno)`;
     }
-    return `${phaseLabel} · Totale ripetizione concentrica (${formatWorkJ(repTotalWorkJ)}) · % = sforzo istantaneo sul braccio di leva`;
+    return `${phaseLabel} · Totale ripetizione concentrica (${formatWorkJ(repTotalWorkJ)}) · N·m = coppia muscolo istantanea (LoP + braccio interno)`;
   }, [isLiveManual, workMode, workPhase, liveTotalWorkJ, repTotalWorkJ, phaseLabel]);
 
   const filterTabs: Array<{ id: MuscleFilter; label: string; count: number; dotColor?: string }> = [
@@ -291,7 +293,9 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                 onMouseLeave={() => onHighlightMuscle(null)}
                 onClick={() => onHighlightMuscle(isHighlighted ? null : m.id)}
                 aria-pressed={isHighlighted}
-                title={`${m.name} — Coppia istantanea: ${Math.round(m.torqueNm)} N·m (${m.intensityPercent}%) · ${
+                title={`${m.name} (${m.latinName}) — Coppia muscolo: ${formatTorqueNm(m.torqueNm)}${
+                  m.jointTorqueNm > m.torqueNm * 1.05 ? ` su ${formatTorqueNm(m.jointTorqueNm)} art.` : ''
+                } (${m.intensityPercent}%) · Braccio interno r=${m.internalMomentArmCm.toFixed(1)} cm · Line of pull: ${m.lineOfPullPct}% · Tensione stimata: ${formatForceN(m.muscleForceN)} · ${
                   m.isIsometric ? 'Tenuta isometrica (Δθ ≈ 0°)' : `Escursione articolare: ${m.romDeg}°`
                 } · Lavoro: ${formatWorkJ(shownWorkJ, effectiveLiveMode && !isLiveManual)} (${m.workSharePct}% del totale)`}
                 className={`text-left rounded-lg border transition-colors flex flex-col ${
@@ -322,11 +326,11 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                     </div>
                     <div className="text-[11px] text-slate-500 truncate mt-0.5">
                       <span>{m.roleLabel}</span>
-                      {showIsoTag && (
-                        <span className="text-slate-500"> · Isometrico</span>
-                      )}
+                      {showIsoTag && <span className="text-slate-500"> · Isom.</span>}
                       <span aria-hidden="true"> · </span>
-                      <span className="italic text-slate-400">{m.latinName}</span>
+                      <span className="font-mono tabular-nums text-slate-400">
+                        LoP {m.lineOfPullPct}%
+                      </span>
                     </div>
                   </div>
                   <div className="flex flex-col items-end shrink-0 leading-tight">
@@ -341,12 +345,9 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
                         shownWorkJ < -0.05 ? 'text-amber-700' : 'text-slate-600'
                       }`}
                     >
+                      {formatTorqueNm(m.torqueNm)}
+                      <span className="text-slate-400 font-normal"> · </span>
                       {formatWorkJ(shownWorkJ, effectiveLiveMode && !isLiveManual)}
-                      {showIsoTag && m.torqueNm >= 5 ? (
-                        <span className="text-slate-400 font-normal"> · {Math.round(m.torqueNm)} N·m</span>
-                      ) : m.workSharePct >= 1 ? (
-                        <span className="text-slate-400 font-normal"> · {m.workSharePct}%</span>
-                      ) : null}
                     </span>
                   </div>
                 </div>
@@ -376,14 +377,27 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-slate-700">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span className="font-semibold text-slate-900">{inspectedMuscle.name}:</span>
+              <span className="font-mono font-semibold tabular-nums text-slate-900">
+                {formatTorqueNm(inspectedMuscle.torqueNm)}
+              </span>
+              {inspectedMuscle.jointTorqueNm > inspectedMuscle.torqueNm * 1.05 && (
+                <span className="font-mono tabular-nums text-slate-500">
+                  (su {formatTorqueNm(inspectedMuscle.jointTorqueNm)} art.)
+                </span>
+              )}
+              <span aria-hidden="true" className="text-slate-400">·</span>
+              <span className="font-mono tabular-nums text-slate-700">
+                r={inspectedMuscle.internalMomentArmCm.toFixed(1)} cm · LoP {inspectedMuscle.lineOfPullPct}%
+              </span>
+              <span aria-hidden="true" className="text-slate-400">·</span>
               <span className="font-mono tabular-nums text-slate-800">
-                Coppia {Math.round(inspectedMuscle.torqueNm)} N·m
+                F={formatForceN(inspectedMuscle.muscleForceN)}
               </span>
               <span aria-hidden="true" className="text-slate-400">×</span>
               <span className="font-mono tabular-nums text-slate-800">
                 {inspectedMuscle.isIsometric
-                  ? 'Tenuta isometrica (Δθ ≈ 0°)'
-                  : `Escursione ${inspectedMuscle.romDeg}°`}
+                  ? 'Isom. (Δθ ≈ 0°)'
+                  : `${inspectedMuscle.romDeg}°`}
               </span>
               <span aria-hidden="true" className="text-slate-400">=</span>
               <span className="font-mono font-semibold tabular-nums text-slate-900">
@@ -394,7 +408,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
               </span>
               {!isLiveManual && workMode === 'live' && (
                 <span className="font-mono tabular-nums text-slate-500">
-                  (su {formatWorkJ(inspectedMuscle.repWorkJ)}/rip · {inspectedMuscle.workSharePct}%)
+                  ({formatWorkJ(inspectedMuscle.repWorkJ)}/rip · {inspectedMuscle.workSharePct}%)
                 </span>
               )}
             </div>
@@ -405,9 +419,7 @@ export const MuscleActivationPanel: React.FC<MuscleActivationPanelProps> = React
           <div className="flex items-start gap-1.5 text-slate-400 leading-relaxed">
             <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Modello segmentale di Winter (2009) e dinamica inversa (W = ∫ τ·dθ): i Joule indicano il{' '}
-              <strong className="font-medium text-slate-500">lavoro meccanico netto</strong> su carico e segmenti corporei
-              (+ concentrica, − eccentrica; non rappresentano kcal metaboliche). Gli stabilizzatori isometrici (Δθ ≈ 0°) sostengono alta tensione in N·m con lavoro meccanico minimo.
+              Modello segmentale di Winter (2009), <strong className="font-medium text-slate-500">Line of Pull 3D</strong> e bracci interni r_int(θ): i N·m mostrano la coppia istantanea del singolo muscolo (tensione F = τ / r_int in Newton), mentre i Joule integrano il lavoro meccanico netto lungo l’escursione (W = ∫ τ_m·dθ; + concentrica, − eccentrica).
             </span>
           </div>
         </div>
