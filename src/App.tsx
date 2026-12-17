@@ -1,5 +1,11 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Download, Ruler, SlidersHorizontal } from 'lucide-react';
+import {
+  ChevronDown,
+  Download,
+  MessageSquareText,
+  Ruler,
+  SlidersHorizontal,
+} from 'lucide-react';
 import { buildBiomechanicalProfile } from './biomechanics/advisor';
 import {
   DraggableJointId,
@@ -19,6 +25,7 @@ import {
 } from './biomechanics/kinematics';
 import { calculateMuscleActivations } from './biomechanics/muscles';
 import {
+  PersistedInspectorTab,
   loadPersistedAppState,
   savePersistedAppState,
 } from './biomechanics/storage';
@@ -30,6 +37,7 @@ import {
 } from './biomechanics/types';
 import { AnthropometryPanel } from './components/AnthropometryPanel';
 import { BiomechanicalAdvisor } from './components/BiomechanicalAdvisor';
+import { ExecutionCoachPanel } from './components/ExecutionCoachPanel';
 import {
   ExerciseSetupPanel,
   getGhostOptions,
@@ -38,7 +46,7 @@ import { MannequinStage } from './components/MannequinStage';
 import { MuscleActivationPanel } from './components/MuscleActivationPanel';
 import { TelemetryCharts } from './components/TelemetryCharts';
 
-type InspectorTab = 'setup' | 'anthro';
+type InspectorTab = PersistedInspectorTab;
 
 export default function App() {
   const [initialSaved] = useState(() => loadPersistedAppState());
@@ -237,12 +245,16 @@ export default function App() {
     setHighlightedMuscleId(null);
     setCustomPose(null);
     setSettings((prev) =>
-      prev.technicalFault !== 'none' ? { ...prev, technicalFault: 'none' } : prev
+      prev.technicalFault !== 'none' || (prev.activeFaults && prev.activeFaults.length > 0)
+        ? { ...prev, technicalFault: 'none', activeFaults: [] }
+        : prev
     );
   };
 
   const handleSettingsChangeFromPanel = useCallback((nextSettings: ExerciseSettings) => {
     setSettings((prev) => {
+      const prevFaultKey = (prev.activeFaults ?? []).join(',');
+      const nextFaultKey = (nextSettings.activeFaults ?? []).join(',');
       const structuralReset =
         nextSettings.squatDepth !== prev.squatDepth ||
         nextSettings.squatBarPos !== prev.squatBarPos ||
@@ -250,6 +262,7 @@ export default function App() {
         nextSettings.benchArch !== prev.benchArch ||
         nextSettings.crunchArmPos !== prev.crunchArmPos ||
         nextSettings.technicalFault !== prev.technicalFault ||
+        nextFaultKey !== prevFaultKey ||
         nextSettings.deadliftPlateRadiusCm !== prev.deadliftPlateRadiusCm;
       if (structuralReset) {
         setCustomPose(null);
@@ -290,6 +303,13 @@ export default function App() {
   };
 
   const handleFrontalWidthDrag = (kind: 'grip' | 'stance', widthCm: number) => {
+    if (kind === 'grip') {
+      setCustomPose((prev) =>
+        prev && prev.customElbowZCm !== undefined
+          ? { ...prev, customElbowZCm: undefined }
+          : prev
+      );
+    }
     setSettings((prev) => {
       const next = { ...prev };
       if (kind === 'grip') {
@@ -344,7 +364,12 @@ export default function App() {
         prev[nextExerciseId] === 'clean-form' ? { ...prev, [nextExerciseId]: 'none' } : prev
       );
       setSettings((prev) => {
-        const next: ExerciseSettings = { ...prev, technicalFault: 'none', ...(patch ?? {}) };
+        const next: ExerciseSettings = {
+          ...prev,
+          technicalFault: 'none',
+          activeFaults: [],
+          ...(patch ?? {}),
+        };
         if (patch?.benchGrip && patch.benchGripWidthCm === undefined) {
           next.benchGripWidthCm = presetToGripWidthCm('bench', patch.benchGrip, anthro);
         }
@@ -698,12 +723,12 @@ export default function App() {
               aria-label="Ispettore configurazione biomeccanica"
               className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col"
             >
-              {/* 2-Tab Switcher + Collapse Toggle */}
+              {/* 3-Tab Switcher + Collapse Toggle */}
               <div className="flex items-stretch border-b border-slate-200 bg-slate-50/70">
                 <div
                   role="tablist"
                   aria-label="Pannello configurazione"
-                  className="grid grid-cols-2 flex-1"
+                  className="grid grid-cols-3 flex-1"
                 >
                   <button
                     type="button"
@@ -713,14 +738,31 @@ export default function App() {
                       setInspectorTab('setup');
                       setInspectorExpanded(true);
                     }}
-                    className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                       inspectorTab === 'setup'
                         ? 'border-blue-600 text-blue-700 bg-white'
                         : 'border-transparent text-slate-500 hover:text-slate-900'
                     }`}
                   >
-                    <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-                    Assetto Esercizio
+                    <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Assetto
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={inspectorTab === 'coach'}
+                    onClick={() => {
+                      setInspectorTab('coach');
+                      setInspectorExpanded(true);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                      inspectorTab === 'coach'
+                        ? 'border-blue-600 text-blue-700 bg-white'
+                        : 'border-transparent text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    <MessageSquareText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Simula &amp; Chat
                   </button>
                   <button
                     type="button"
@@ -730,14 +772,14 @@ export default function App() {
                       setInspectorTab('anthro');
                       setInspectorExpanded(true);
                     }}
-                    className={`flex items-center justify-center gap-2 py-2.5 px-3 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
+                    className={`flex items-center justify-center gap-1.5 py-2.5 px-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap ${
                       inspectorTab === 'anthro'
                         ? 'border-blue-600 text-blue-700 bg-white'
                         : 'border-transparent text-slate-500 hover:text-slate-900'
                     }`}
                   >
-                    <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-                    Misure Corporee
+                    <Ruler className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    Misure
                   </button>
                 </div>
                 <button
@@ -764,7 +806,7 @@ export default function App() {
               {inspectorExpanded ? (
                 <div
                   className={`p-4 kin-scroll ${
-                    isStageWide ? '' : 'lg:max-h-[40vh] lg:overflow-y-auto'
+                    isStageWide ? '' : 'lg:max-h-[42vh] lg:overflow-y-auto'
                   }`}
                 >
                   {inspectorTab === 'setup' ? (
@@ -778,6 +820,19 @@ export default function App() {
                       activeGhostId={activeGhostId}
                       onSelectGhost={setActiveGhostForExercise}
                     />
+                  ) : inspectorTab === 'coach' ? (
+                    <ExecutionCoachPanel
+                      exerciseId={exerciseId}
+                      exerciseName={analysis.name}
+                      anthro={anthro}
+                      settings={settings}
+                      activeGhostId={activeGhostId}
+                      onSelectGhost={setActiveGhostForExercise}
+                      onApplySimulation={(nextId, patch) =>
+                        handleApplyVariant(nextId, patch, false)
+                      }
+                      onSettingsChange={handleSettingsChangeFromPanel}
+                    />
                   ) : (
                     <AnthropometryPanel
                       value={anthro}
@@ -789,7 +844,12 @@ export default function App() {
               ) : (
                 <div className="px-4 py-2.5 text-xs text-slate-500 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    {inspectorTab === 'setup' ? analysis.name : 'Antropometria'} ·{' '}
+                    {inspectorTab === 'setup'
+                      ? analysis.name
+                      : inspectorTab === 'coach'
+                      ? `Simula & Chat · ${analysis.name}`
+                      : 'Antropometria'}{' '}
+                    ·{' '}
                     <span className="font-mono tabular-nums text-slate-700">
                       {anthro.heightCm} cm · {anthro.bodyWeightKg} kg
                     </span>

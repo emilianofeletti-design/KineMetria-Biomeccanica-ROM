@@ -800,13 +800,11 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       ),
       createHandleNode(
         'wrist',
-        (p) => _vTmp.set(p.wrists.right.x, p.wrists.right.y, p.wrists.right.z),
-        (ex) => ex === 'crunch'
+        (p) => _vTmp.set(p.wrists.right.x, p.wrists.right.y, p.wrists.right.z)
       ),
       createHandleNode(
         'wrist',
-        (p) => _vTmp.set(p.wrists.left.x, p.wrists.left.y, p.wrists.left.z),
-        (ex) => ex === 'crunch'
+        (p) => _vTmp.set(p.wrists.left.x, p.wrists.left.y, p.wrists.left.z)
       ),
       createHandleNode(
         'ankle',
@@ -887,7 +885,7 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       if (activeDrag) {
         if (handleRaycaster.ray.intersectPlane(activeDrag.dragPlane, _planeHit)) {
           _planeHit.add(activeDrag.grabOffset);
-          if (activeDrag.jointId === 'wrist' && stateRef.current.exerciseId === 'pullup') {
+          if (activeDrag.jointId === 'wrist' && stateRef.current.exerciseId !== 'crunch') {
             stateRef.current.onFrontalWidthDrag?.('grip', Math.abs(_planeHit.z * 100) * 2);
             return;
           }
@@ -1587,12 +1585,18 @@ export const Mannequin3DViewport: React.FC<Mannequin3DViewportProps> = ({
       : undefined
   );
 
+  const liveGripWidthCm = Math.round(
+    Math.abs(livePose.wrists.right.z - livePose.wrists.left.z) * 100
+  );
   const JOINT_LABELS_3D: Record<DraggableJointId, string> = {
     hip: 'Anca / Bacino',
     knee: 'Ginocchio',
     shoulder: 'Spalla / Busto',
     elbow: 'Gomito',
-    wrist: 'Polso',
+    wrist:
+      exerciseId === 'crunch'
+        ? 'Mano / Disco'
+        : `Presa (${liveGripWidthCm} cm)`,
     bar: 'Bilanciere / Mano',
     head: 'Testa / Collo',
     ankle: 'Piedi / Gambe',

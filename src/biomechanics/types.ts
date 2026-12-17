@@ -23,17 +23,40 @@ export type CrunchArmPosition = 'chest' | 'head' | 'overhead';
 export type TechnicalFaultId =
   | 'none'
   | 'knee_valgus'
+  | 'knee_varus'
   | 'butt_wink'
+  | 'good_morning_squat'
+  | 'forward_lean_shift'
+  | 'backward_heel_shift'
+  | 'heel_rise'
   | 'lumbar_rounding'
   | 'bar_drift'
+  | 'hip_shoot_early'
+  | 'lumbar_hyperext_hinge'
+  | 'shrugged_deadlift'
   | 'elbow_flare_90'
+  | 'excessive_tuck'
   | 'wrist_collapse'
+  | 'glutes_off_bench'
+  | 'head_lift_bench'
+  | 'chest_bounce'
+  | 'protracted_shoulders'
   | 'lumbar_hyperext'
   | 'bar_forward'
+  | 'elbow_drop_press'
+  | 'knees_push_press'
   | 'neck_poke'
   | 'kipping_swing'
+  | 'biceps_arm_pull'
+  | 'chin_only_short_pull'
+  | 'lumbar_hyperext_pull'
   | 'neck_pull'
-  | 'hip_flexor_situp';
+  | 'hip_flexor_situp'
+  | 'pelvis_lift_crunch'
+  | 'elbow_swing_crunch'
+  | 'half_rom_cut'
+  | 'incomplete_lockout'
+  | 'asym_tilt_overload';
 
 export interface JointStressAlert {
   jointLabel: string;
@@ -72,6 +95,7 @@ export interface ExerciseSettings {
   ankleAsymmetryDeg: number; // L/R ankle mobility delta: -12° (SX rigida) .. +12° (DX rigida)
   unilateralBiasPct: number; // L/R drive bias: -25% (SX) .. +25% (DX)
   technicalFault: TechnicalFaultId;
+  activeFaults?: TechnicalFaultId[];
   barbellLoadKg: number; // external barbell load in kg (20 - 300)
   pullupAddedKg: number; // added dip-belt weight in kg (0 - 60)
   crunchArmPos: CrunchArmPosition; // arm lever position in Crunch (chest / head / overhead)

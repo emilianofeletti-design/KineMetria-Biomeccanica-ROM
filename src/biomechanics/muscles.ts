@@ -1,7 +1,14 @@
 import {
+  getActiveFaults,
+  hasTechnicalFault,
+  validateLimbAlignment,
+  validatePressForearmAlignment,
+} from './biomechanicsRules';
+import {
   analyzeExerciseDynamics,
   computeManualPoseWork,
   getBenchChestAnchor,
+  getConstrainedGripHalfCm,
   solveExerciseFrame,
 } from './kinematics';
 import {
@@ -317,15 +324,20 @@ function computeRawMuscleActivations(
     result.push(buildMuscleInfo(id, name, latinName, role, rawActivation, category));
   };
 
-  const fault = settings.technicalFault;
+  const activeFaults = getActiveFaults(settings);
+  const hasFault = (id: Parameters<typeof hasTechnicalFault>[1]) =>
+    hasTechnicalFault(settings, id);
   const footAngleDeg = clamp(settings.footAngleDeg ?? 18, -15, 45);
   const lumbarCompCm = Math.abs(frame.lumbarCurveOffsetCm ?? 0);
-  const asymNorm = clamp(
+  const hasAsymTilt = hasFault('asym_tilt_overload');
+  const rawAsymNorm = clamp(
     (Math.abs(settings.unilateralBiasPct ?? 0) / 25) * 0.72 +
       (Math.abs(settings.ankleAsymmetryDeg ?? 0) / 12) * 0.45,
     0,
     1
   );
+  const asymNorm = hasAsymTilt ? Math.max(rawAsymNorm, 0.62) : rawAsymNorm;
+  const hasIncompleteLockout = hasFault('incomplete_lockout');
   const compHeelCm = frame.compensation
     ? Math.max(frame.compensation.leftHeelLiftCm, frame.compensation.rightHeelLiftCm)
     : 0;
@@ -340,7 +352,15 @@ function computeRawMuscleActivations(
       const torsoLean = frame.metrics.torsoLeanDeg ?? 25;
       const isConcentric = !isCustom && p > 0.5 && p < 0.96;
       const isEccentric = !isCustom && p > 0.04 && p <= 0.5;
-      const phaseMult = isCustom ? 1.0 : isConcentric ? 1.06 : isEccentric ? 0.86 : 0.78;
+      const phaseMult = isCustom
+        ? 1.0
+        : isConcentric
+        ? 1.06
+        : isEccentric
+        ? 0.86
+        : hasIncompleteLockout
+        ? 0.9
+        : 0.78;
 
       // Instantaneous joint torques & moment arms from the kinematic solver
       const hipTorque = getTorqueNm('hip');
@@ -362,9 +382,11 @@ function computeRawMuscleActivations(
       const isHighBar = settings.squatBarPos === 'high';
       const heelCm = settings.squatHeelLiftCm || 0;
       const stanceCm = clamp(settings.squatStanceWidthCm || 46, 24, 88);
-      const gripCm = clamp(settings.squatGripWidthCm || 68, 46, 92);
+      const gripCm = getConstrainedGripHalfCm('squat', anthro, settings) * 2;
       const stanceNorm = clamp((stanceCm - 46) / 36, -0.6, 1.0);
-      const narrowGripFactor = clamp((76 - gripCm) / 28, 0, 1);
+      const squatGripRatio = gripCm / Math.max(32, anthro.shoulderWidthCm || 42);
+      const narrowGripFactor = clamp((1.75 - squatGripRatio) / 0.55, 0, 1);
+      const squatShMobDeficit = Math.max(0, 165 - (settings.shoulderMobilityDeg ?? 180));
 
       const stanceQuadMod = 1 - stanceNorm * 0.14;
       const stanceGluteMod = 1 + stanceNorm * 0.18 + clamp(footAngleDeg - 15, -20, 25) * 0.003;
@@ -373,9 +395,27 @@ function computeRawMuscleActivations(
       const barErectorMult = isHighBar ? 0.78 : 1.16;
       const barHamMult = isHighBar ? 0.72 : 1.14;
 
+      const hasButtWink = hasFault('butt_wink');
+      const hasKneeValgus = hasFault('knee_valgus');
+      const hasKneeVarus = hasFault('knee_varus');
+      const hasForwardLean = hasFault('forward_lean_shift');
+      const hasBackwardHeel = hasFault('backward_heel_shift');
+      const hasHeelRise = hasFault('heel_rise');
+      const hasGoodMorning = hasFault('good_morning_squat');
+      const goodMorningConc =
+        !isCustom && hasGoodMorning
+          ? smoothstep(0.46, 0.64, p) * (1 - smoothstep(0.84, 0.98, p))
+          : 0;
+
       const faultErectorBoost =
-        (fault === 'butt_wink' ? 1.24 : 1.0) * (1 + clamp(lumbarCompCm * 0.028, 0, 0.24));
-      const faultGluteMod = fault === 'knee_valgus' ? 0.78 : fault === 'butt_wink' ? 0.88 : 1.0;
+        (hasButtWink ? 1.24 : 1.0) *
+        (hasForwardLean ? 1.16 : 1.0) *
+        (hasGoodMorning ? 1.12 + 0.36 * goodMorningConc : 1.0) *
+        (1 + clamp(lumbarCompCm * 0.028, 0, 0.24));
+      const faultGluteMod =
+        (hasKneeValgus ? 0.78 : 1.0) *
+        (hasButtWink ? 0.88 : 1.0) *
+        (hasHeelRise ? 0.92 : 1.0);
 
       // Every muscle scales directly with its crossing joint's instantaneous lever-arm torque!
       const quadAct =
@@ -383,7 +423,11 @@ function computeRawMuscleActivations(
         barQuadMult *
         stanceQuadMod *
         (1 + heelCm * 0.04 + compHeelCm * 0.04) *
-        (fault === 'knee_valgus' ? 1.06 : 1.0) *
+        (hasKneeValgus ? 1.06 : 1.0) *
+        (hasKneeVarus ? 0.93 : 1.0) *
+        (hasBackwardHeel ? 0.92 : 1.0) *
+        (hasGoodMorning ? 1 - 0.18 * goodMorningConc : 1.0) *
+        (hasHeelRise ? 1.12 : 1.0) *
         barbellLoadScale *
         phaseMult;
 
@@ -405,12 +449,19 @@ function computeRawMuscleActivations(
         phaseMult;
 
       const hamstringAct =
-        (0.05 + 0.62 * hipEffort) * barHamMult * barbellLoadScale * phaseMult;
+        (0.05 + 0.62 * hipEffort) *
+        barHamMult *
+        (hasForwardLean ? 1.12 : 1.0) *
+        (hasBackwardHeel ? 1.12 : 1.0) *
+        (hasGoodMorning ? 1.1 + 0.28 * goodMorningConc : 1.0) *
+        barbellLoadScale *
+        phaseMult;
 
       const adductorAct =
         (0.05 + 0.74 * hipEffort) *
         (1 + stanceNorm * 0.3 + clamp(footAngleDeg - 15, -15, 25) * 0.004 + asymNorm * 0.14) *
         (isHighBar ? 0.94 : 1.06) *
+        (hasKneeVarus ? 0.82 : 1.0) *
         barbellLoadScale *
         phaseMult;
 
@@ -422,28 +473,40 @@ function computeRawMuscleActivations(
       const abductorAct =
         (0.06 + 0.48 * hipEffort) *
         (1 + stanceNorm * 0.2 + clamp(footAngleDeg, -10, 35) * 0.004 + asymNorm * 0.22) *
-        (fault === 'knee_valgus' ? 0.48 : 1.02);
+        (hasKneeValgus ? 0.48 : hasKneeVarus ? 1.44 : 1.02);
 
       const hipFlexorAct =
         (0.05 + 0.42 * hipEffort) * (isEccentric ? 1.24 : 0.82);
 
       const obliqueAct =
-        (0.07 + 0.5 * lumbarEffort) * (isHighBar ? 0.96 : 1.1) * (1 + asymNorm * 0.22);
+        (0.07 + 0.5 * lumbarEffort) * (isHighBar ? 0.96 : 1.1) * (1 + asymNorm * 0.26);
 
       const calvesAct =
-        (0.06 + 0.36 * kneeEffort) * (1 - heelCm * 0.12) * (1 + compHeelCm * 0.22);
+        (0.06 + 0.36 * kneeEffort) *
+        (1 - heelCm * 0.12) *
+        (1 + compHeelCm * 0.22) *
+        (hasHeelRise ? 1.48 : hasForwardLean ? 1.26 : hasBackwardHeel ? 0.8 : 1.0);
 
       const tibialisAct =
-        (0.05 + 0.42 * kneeEffort) * (1 - heelCm * 0.14) * (isHighBar ? 1.1 : 0.88);
+        (0.05 + 0.42 * kneeEffort) *
+        (1 - heelCm * 0.14) *
+        (isHighBar ? 1.1 : 0.88) *
+        (hasBackwardHeel ? 1.48 : hasHeelRise ? 1.22 : 1.0);
 
       // Upper-back bar-shelf: axial compression is always present, intensifies as torso leans forward (lumbarEffort)
       const shelfAxialBase = 0.14 * barbellLoadScale;
       const rhomboidAct =
-        (shelfAxialBase + 0.4 * lumbarEffort) * (isHighBar ? 0.96 : 1.16) * (1 + narrowGripFactor * 0.16);
+        (shelfAxialBase + 0.4 * lumbarEffort) *
+        (isHighBar ? 0.96 : 1.16) *
+        (1 + narrowGripFactor * 0.22);
       const trapAct =
-        (shelfAxialBase + 0.38 * lumbarEffort) * (isHighBar ? 1.14 : 0.94);
+        (shelfAxialBase + 0.38 * lumbarEffort) *
+        (isHighBar ? 1.14 : 0.94) *
+        (1 + narrowGripFactor * 0.1);
       const rotatorCuffAct =
-        (0.1 + 0.34 * lumbarEffort) * (isHighBar ? 0.88 : 1.18) * (1 + narrowGripFactor * 0.2);
+        (0.1 + 0.34 * lumbarEffort) *
+        (isHighBar ? 0.88 : 1.18) *
+        (1 + narrowGripFactor * 0.24 + squatShMobDeficit * 0.014 * (0.4 + narrowGripFactor) + asymNorm * 0.14);
       const neckAct = (0.08 + 0.24 * lumbarEffort) * (isHighBar ? 1.04 : 1.12);
 
       // Role classification: stable across automatic rep (no mid-rep orange/red flashing),
@@ -451,7 +514,7 @@ function computeRawMuscleActivations(
       const isHipDominant = isCustom && hipMoment > kneeMoment * 1.45 && (hipMoment > 20 || kneeDeg > 105);
       const squatQuadRole: MuscleRole =
         !isHipDominant &&
-        (isHighBar || stanceNorm < 0.35 || heelCm >= 1.0 || quadAct >= gluteAct * 0.92)
+        (isHighBar || stanceNorm < 0.35 || heelCm >= 1.0 || hasHeelRise || quadAct >= gluteAct * 0.92)
           ? 'prime'
           : 'synergist';
       const squatGluteRole: MuscleRole =
@@ -461,7 +524,11 @@ function computeRawMuscleActivations(
       const squatAdductorRole: MuscleRole =
         stanceNorm > 0.3 || (isHipDominant && adductorAct >= 0.72) ? 'prime' : 'synergist';
       const squatErectorRole: MuscleRole =
-        (isCustom && (erectorAct >= 0.68 || torsoLean >= 42)) || !isHighBar || fault === 'butt_wink'
+        (isCustom && (erectorAct >= 0.68 || torsoLean >= 42)) ||
+        !isHighBar ||
+        hasButtWink ||
+        hasForwardLean ||
+        hasGoodMorning
           ? 'prime'
           : 'stabilizer';
 
@@ -469,14 +536,14 @@ function computeRawMuscleActivations(
       add('gluteus', 'Gluteo Massimo', 'Gluteus Maximus', squatGluteRole, gluteAct, 'primary');
       add('adductors', 'Adduttori dell’Anca', 'Adductor Magnus & Longus', squatAdductorRole, adductorAct, 'primary');
       add('erector', 'Erettori Spinali', 'Erector Spinae', squatErectorRole, erectorAct, 'primary');
-      add('hamstrings', 'Femorali / Ischiocrurali', 'Biceps Femoris', isHipDominant || !isHighBar ? 'synergist' : 'stabilizer', hamstringAct, 'primary');
+      add('hamstrings', 'Femorali / Ischiocrurali', 'Biceps Femoris', isHipDominant || !isHighBar || hasGoodMorning ? 'synergist' : 'stabilizer', hamstringAct, 'primary');
       add('core', 'Retto Addominale', 'Rectus Abdominis', 'stabilizer', coreAct, 'primary');
 
-      add('abductors', 'Abduttori & Medio Gluteo', 'Gluteus Medius & TFL', 'stabilizer', abductorAct, 'secondary');
+      add('abductors', 'Abduttori & Medio Gluteo', 'Gluteus Medius & TFL', hasKneeVarus ? 'synergist' : 'stabilizer', abductorAct, 'secondary');
       add('hip_flexors', 'Flessori Anca (Ileopsoas)', 'Iliopsoas & Sartorius', 'stabilizer', hipFlexorAct, 'secondary');
       add('obliques', 'Obliqui & Trasverso', 'Obliquus & Transversus', 'stabilizer', obliqueAct, 'secondary');
-      add('calves', 'Polpacci (Gastrocnemio)', 'Gastrocnemius & Soleus', 'stabilizer', calvesAct, 'secondary');
-      add('tibialis', 'Tibiale Anteriore & Peronieri', 'Tibialis Anterior', 'stabilizer', tibialisAct, 'secondary');
+      add('calves', 'Polpacci (Gastrocnemio)', 'Gastrocnemius & Soleus', hasHeelRise ? 'synergist' : 'stabilizer', calvesAct, 'secondary');
+      add('tibialis', 'Tibiale Anteriore & Peronieri', 'Tibialis Anterior', hasBackwardHeel ? 'synergist' : 'stabilizer', tibialisAct, 'secondary');
       add('rhomboids', 'Romboidi (Scaffale Barra)', 'Rhomboideus Major/Minor', 'stabilizer', rhomboidAct, 'secondary');
       add('trapezius', 'Trapezio Superiore/Medio', 'Trapezius', 'stabilizer', trapAct, 'secondary');
       add('rotator_cuff', 'Cuffia dei Rotatori', 'Infraspinatus & Subscapularis', 'stabilizer', rotatorCuffAct, 'secondary');
@@ -488,7 +555,15 @@ function computeRawMuscleActivations(
       const shoulderDeg = frame.metrics.shoulderAngleDeg ?? 55;
       const isConcentric = !isCustom && p > 0.5 && p < 0.96;
       const isEccentric = !isCustom && p > 0.04 && p <= 0.5;
-      const phaseMult = isCustom ? 1.0 : isConcentric ? 1.07 : isEccentric ? 0.85 : 0.78;
+      const phaseMult = isCustom
+        ? 1.0
+        : isConcentric
+        ? 1.07
+        : isEccentric
+        ? 0.85
+        : hasIncompleteLockout
+        ? 0.9
+        : 0.78;
 
       // Instantaneous shoulder & elbow lever-arm torques from solver
       const shTorque = getTorqueNm('shoulder');
@@ -503,19 +578,54 @@ function computeRawMuscleActivations(
       const boardCm = settings.benchBoardCm || 0;
       const archMod = settings.benchArch === 'high' ? 0.94 : settings.benchArch === 'flat' ? 1.04 : 1.0;
       const archBoost = settings.benchArch === 'high' ? 1.24 : settings.benchArch === 'moderate' ? 1.08 : 0.86;
-      const gripCm = clamp(settings.benchGripWidthCm || 62, 40, 82);
+      const gripCm = getConstrainedGripHalfCm('bench', anthro, settings) * 2;
       const gripNorm = clamp((gripCm - 42) / 38, 0, 1);
 
+      const hasBenchFlare = hasFault('elbow_flare_90');
+      const hasExcessiveTuck = hasFault('excessive_tuck');
+      const hasWristCollapse = hasFault('wrist_collapse');
+      const hasProtractedBench = hasFault('protracted_shoulders');
+      const hasGlutesOff = hasFault('glutes_off_bench');
+      const hasHeadLiftBench = hasFault('head_lift_bench');
+      const hasChestBounce = hasFault('chest_bounce');
+      const bounceDipWindow =
+        !isCustom && hasChestBounce
+          ? smoothstep(0.36, 0.5, p) * (1 - smoothstep(0.5, 0.66, p))
+          : 0;
+
+      const benchGripHalf = gripCm / 2;
+      const benchAlign = validatePressForearmAlignment(
+        'bench',
+        frame.joints.elbow,
+        frame.joints.wrist,
+        benchGripHalf,
+        benchGripHalf,
+        activeFaults
+      );
+      const benchOutOfLineBoost = benchAlign.isOutOfPressLine
+        ? 1 + benchAlign.parasiticElbowFactor * 0.45
+        : 1.0;
+
       const customFlareBoost = isCustom ? 1 + clamp((shoulderDeg - 64) / 32, 0, 0.36) : 1.0;
-      const gripPecBias = lerp(0.7, 1.18, gripNorm) * (isCustom ? lerp(1.06, 0.86, clamp((shoulderDeg - 65) / 30, 0, 1)) : 1.0);
-      const gripTriBias = lerp(1.22, 0.7, gripNorm);
+      const gripPecBias =
+        lerp(0.7, 1.18, gripNorm) *
+        (hasProtractedBench ? 0.85 : 1.0) *
+        (hasExcessiveTuck ? 0.8 : 1.0) *
+        (isCustom ? lerp(1.06, 0.86, clamp((shoulderDeg - 65) / 30, 0, 1)) : 1.0);
+      const gripTriBias = lerp(1.22, 0.7, gripNorm) * (hasExcessiveTuck ? 1.2 : 1.0);
       const gripDeltBias =
         lerp(0.92, 1.1, gripNorm) *
-        (fault === 'elbow_flare_90' ? 1.28 : 1.0) *
+        (hasBenchFlare ? 1.28 : 1.0) *
+        (hasExcessiveTuck ? 1.24 : 1.0) *
+        (hasProtractedBench ? 1.24 : 1.0) *
+        (benchAlign.isOutOfPressLine ? 1 + benchAlign.parasiticElbowFactor * 0.18 : 1.0) *
         customFlareBoost;
 
       const benchAnchor = getBenchChestAnchor(anthro, settings);
-      const hipLiftCm = Math.max(0, frame.joints.hip.y - benchAnchor.hipYCm);
+      const hipLiftCm = Math.max(
+        hasGlutesOff ? 3.5 : 0,
+        frame.joints.hip.y - benchAnchor.hipYCm
+      );
 
       const barOverHeadBias = isCustom
         ? clamp((frame.joints.wrist.x - frame.joints.shoulder.x + 2) / 22, -0.4, 1.0)
@@ -528,6 +638,7 @@ function computeRawMuscleActivations(
         gripPecBias *
         (1 - boardCm * 0.03) *
         archMod *
+        (1 - 0.22 * bounceDipWindow) *
         (1 - Math.max(0, barOverHeadBias) * 0.22 + (barOverHeadBias < 0 ? 0.08 : 0)) *
         barbellLoadScale *
         phaseMult;
@@ -536,6 +647,7 @@ function computeRawMuscleActivations(
         (0.05 + 0.88 * elEffort) *
         gripTriBias *
         (1 + boardCm * 0.025) *
+        (1 - 0.18 * bounceDipWindow) *
         (1 + (barOverHeadBias < 0 ? Math.abs(barOverHeadBias) * 0.2 : 0)) *
         barbellLoadScale *
         phaseMult;
@@ -550,36 +662,53 @@ function computeRawMuscleActivations(
       const latAct =
         (0.06 + 0.46 * shEffort) *
         archBoost *
+        (hasProtractedBench ? 0.72 : 1.0) *
         (1 + (barOverHeadBias < 0 ? Math.abs(barOverHeadBias) * 0.3 : 0));
 
       const foreAct =
-        (0.09 + 0.38 * elEffort) * (fault === 'wrist_collapse' ? 1.45 : 1.0) * barbellLoadScale;
+        (0.09 + 0.38 * elEffort) *
+        Math.max(hasWristCollapse ? 1.45 : 1.0, benchOutOfLineBoost) *
+        barbellLoadScale;
 
       const benchShMobDeficit = Math.max(0, 165 - (settings.shoulderMobilityDeg ?? 180)) * shEffort;
       const rotatorCuffAct =
         (0.07 + 0.48 * shEffort) *
         lerp(0.92, 1.1, gripNorm) *
-        (fault === 'elbow_flare_90' ? 1.3 : 1.0) *
+        (hasBenchFlare ? 1.3 : 1.0) *
+        (hasExcessiveTuck ? 1.16 : 1.0) *
+        (hasProtractedBench ? 1.26 : 1.0) *
+        (1 + 0.2 * bounceDipWindow) *
+        (benchAlign.isOutOfPressLine ? 1 + benchAlign.parasiticElbowFactor * 0.22 : 1.0) *
         clamp(customFlareBoost, 1.0, 1.18) *
         (1 + Math.max(0, barOverHeadBias) * 0.16) *
         (1 + benchShMobDeficit * 0.012 + asymNorm * 0.2);
 
-      const serratusAct = (0.07 + 0.38 * pressEffort) * phaseMult * (1 + asymNorm * 0.16);
-      const rhomboidAct = (0.08 + 0.44 * shEffort) * archBoost;
+      const serratusAct =
+        (0.07 + 0.38 * pressEffort) *
+        (hasProtractedBench ? 1.25 : 1.0) *
+        phaseMult *
+        (1 + asymNorm * 0.16);
+      const rhomboidAct =
+        (0.08 + 0.44 * shEffort) *
+        archBoost *
+        (hasProtractedBench ? 0.58 : 1.0) *
+        (hasHeadLiftBench ? 0.82 : 1.0);
       const bicepsAct = (0.06 + 0.36 * elEffort) * (isEccentric ? 1.2 : 0.88);
       const obliqueAct =
-        (0.08 + 0.36 * pressEffort) * archBoost * (1 + asymNorm * 0.22) +
+        (0.08 + 0.36 * pressEffort) * archBoost * (1 + asymNorm * 0.26) +
         smoothstep(1.0, 7.0, hipLiftCm) * 0.18;
 
       const baseArchErector =
         (0.08 + 0.34 * pressEffort) *
-        (settings.benchArch === 'high' ? 1.56 : settings.benchArch === 'moderate' ? 1.04 : 0.68);
+        (settings.benchArch === 'high' ? 1.56 : settings.benchArch === 'moderate' ? 1.04 : 0.68) *
+        (hasHeadLiftBench ? 0.86 : 1.0);
       const bridgeErectorAct =
         smoothstep(0.6, 5.5, hipLiftCm) *
         (0.68 + 0.24 * clamp((hipLiftCm - 3.0) / 7.5, 0, 1)) *
         (0.92 + 0.1 * barbellLoadScale);
       const erectorAct = clamp(
-        Math.max(baseArchErector * (1 + hipBridgeLiftBoost * 0.45), bridgeErectorAct) +
+        Math.max(baseArchErector * (1 + hipBridgeLiftBoost * 0.45), bridgeErectorAct) *
+          (1 + asymNorm * 0.12) +
           (hipLiftCm > 0.8 ? 0.08 * pressEffort : 0),
         0,
         0.98
@@ -591,6 +720,7 @@ function computeRawMuscleActivations(
         (0.08 + 0.42 * pressEffort) *
         archBoost *
         (1 + hipBridgeLiftBoost * 0.85) *
+        (hasHeadLiftBench ? 0.88 : 1.0) *
         (isConcentric ? 1.1 : 0.9);
 
       const gluteBridgeBoost = smoothstep(0.8, 6.0, hipLiftCm) * 0.46;
@@ -600,11 +730,14 @@ function computeRawMuscleActivations(
         0.94
       );
       const quadLegDrive = legDriveBase * (1.22 - 0.36 * benchStanceNorm);
-      const abductorLegDrive = legDriveBase * (0.68 + 0.48 * benchStanceNorm + 0.24 * benchFootExtNorm);
+      const abductorLegDrive =
+        legDriveBase * (0.68 + 0.48 * benchStanceNorm + 0.24 * benchFootExtNorm) * (1 + asymNorm * 0.18);
       const adductorLegDrive = legDriveBase * (0.52 + 0.56 * benchStanceNorm);
 
       const benchDeltPrime =
-        fault === 'elbow_flare_90' ||
+        hasBenchFlare ||
+        hasProtractedBench ||
+        (hasExcessiveTuck && deltAct >= pecAct * 0.95) ||
         (isCustom && ((shoulderDeg > 76 && deltAct >= 0.52) || (barOverHeadBias > 0.2 && deltAct >= pecAct * 1.08)));
 
       const erectorBenchRole: MuscleRole =
@@ -620,17 +753,20 @@ function computeRawMuscleActivations(
           ? 'synergist'
           : 'stabilizer';
 
-      add('pectorals', 'Gran Pettorale', 'Pectoralis Major', gripNorm < 0.28 && !benchDeltPrime ? 'synergist' : 'prime', pecAct, 'primary');
-      add('triceps', 'Tricipite Brachiale', 'Triceps Brachii', gripNorm > 0.72 && !benchDeltPrime ? 'synergist' : 'prime', tricepsAct, 'primary');
+      add('pectorals', 'Gran Pettorale', 'Pectoralis Major', (gripNorm < 0.28 || hasProtractedBench || hasExcessiveTuck) && !benchDeltPrime ? 'synergist' : 'prime', pecAct, 'primary');
+      add('triceps', 'Tricipite Brachiale', 'Triceps Brachii', gripNorm > 0.72 && !benchDeltPrime && !hasExcessiveTuck ? 'synergist' : 'prime', tricepsAct, 'primary');
       add('deltoids', 'Deltoide Anteriore', 'Deltoideus Pars Clavicularis', benchDeltPrime ? 'prime' : 'synergist', deltAct, 'primary');
       add('lats', 'Gran Dorsale (Setup)', 'Latissimus Dorsi', 'stabilizer', latAct, 'primary');
       add('forearms', 'Flessori Avambraccio', 'Forearm Flexors', 'stabilizer', foreAct, 'primary');
 
-      add('rotator_cuff', 'Cuffia dei Rotatori', 'Subscapularis & Infraspinatus', fault === 'elbow_flare_90' || benchDeltPrime ? 'synergist' : 'stabilizer', rotatorCuffAct, 'secondary');
+      add('rotator_cuff', 'Cuffia dei Rotatori', 'Subscapularis & Infraspinatus', hasBenchFlare || hasProtractedBench || hasExcessiveTuck || benchDeltPrime ? 'synergist' : 'stabilizer', rotatorCuffAct, 'secondary');
       add('serratus', 'Gran Dentato (Serrato Ant.)', 'Serratus Anterior & Pec Minor', 'stabilizer', serratusAct, 'secondary');
       add('rhomboids', 'Romboidi (Retrazione)', 'Rhomboideus Major/Minor', 'stabilizer', rhomboidAct, 'secondary');
       add('biceps', 'Bicipite (Stab. Omerale)', 'Biceps Brachii Caput Longum', 'stabilizer', bicepsAct, 'secondary');
       add('obliques', 'Obliqui & Core', 'Obliquus Externus/Internus', 'stabilizer', obliqueAct, 'secondary');
+      if (hasHeadLiftBench) {
+        add('neck', 'Flessori Cervicali (Capo Sollevato)', 'Sternocleidomastoideus', 'synergist', (0.52 + 0.34 * pressEffort) * phaseMult, 'secondary');
+      }
       add('erector', hipLiftCm >= 2.8 ? 'Erettori Spinali (Ponte Lombare)' : 'Erettori (Arco Toracico)', 'Erector Spinae', erectorBenchRole, erectorAct, 'secondary');
       add('gluteus', hipLiftCm >= 2.8 ? 'Glutei (Ponte / Leg Drive)' : 'Glutei (Leg Drive)', 'Gluteus Maximus', gluteBenchRole, gluteLegDrive, 'secondary');
       add('quadriceps', 'Quadricipiti (Leg Drive)', 'Quadriceps Femoris', 'stabilizer', quadLegDrive, 'secondary');
@@ -667,19 +803,43 @@ function computeRawMuscleActivations(
       const kneeEffort = torqueToEffort(kneeTorque, kneeRefNm);
 
       const isSumo = settings.deadliftStyle === 'sumo';
-      const gripCm = clamp(settings.deadliftGripWidthCm || 50, 36, 78);
+      const gripCm = getConstrainedGripHalfCm('deadlift', anthro, settings) * 2;
       const wideGripFactor = clamp((gripCm - 46) / 30, 0, 1);
 
+      const hasRounding = hasFault('lumbar_rounding');
+      const hasBarDrift = hasFault('bar_drift');
+      const hasForwardLeanDl = hasFault('forward_lean_shift');
+      const hasBackwardHeelDl = hasFault('backward_heel_shift');
+      const hasHipShoot = hasFault('hip_shoot_early');
+      const hasHyperextHinge = hasFault('lumbar_hyperext_hinge');
+      const hasShruggedDl = hasFault('shrugged_deadlift');
+
+      const hipShootConc =
+        !isCustom && hasHipShoot
+          ? smoothstep(0.02, 0.2, p) * (1 - smoothstep(0.36, 0.52, p))
+          : 0;
+      const topHyperZone =
+        !isCustom && hasHyperextHinge
+          ? smoothstep(0.34, 0.5, p) * (1 - smoothstep(0.5, 0.68, p))
+          : 0;
+
       const roundErectorBoost =
-        (fault === 'lumbar_rounding' ? 1.28 : fault === 'bar_drift' ? 1.2 : 1.0) *
+        (hasRounding ? 1.28 : 1.0) *
+        (hasBarDrift ? 1.2 : 1.0) *
+        (hasForwardLeanDl ? 1.15 : 1.0) *
+        (hasHipShoot ? 1.12 + 0.3 * hipShootConc : 1.0) *
         (1 + clamp(lumbarCompCm * 0.032, 0, 0.3));
       const roundGluteMod =
-        (fault === 'lumbar_rounding' ? 0.78 : 1.0) * (1 - clamp(lumbarCompCm * 0.016, 0, 0.14));
+        (hasRounding ? 0.78 : 1.0) *
+        (hasHipShoot ? 0.86 : 1.0) *
+        (1 - 0.14 * topHyperZone) *
+        (1 - clamp(lumbarCompCm * 0.016, 0, 0.14));
 
       // All posterior-chain & leg prime movers strictly follow instantaneous lever-arm torque!
       const gluteAct =
         (0.06 + 0.86 * hipEffort) *
         (isSumo ? 1.08 : 1.0) *
+        (hasBackwardHeelDl ? 1.06 : 1.0) *
         roundGluteMod *
         barbellLoadScale *
         phaseMult;
@@ -689,23 +849,32 @@ function computeRawMuscleActivations(
         (0.06 + 0.84 * hipEffort) *
         (isSumo ? 0.68 : 1.08) *
         stiffLegHamMod *
-        (fault === 'bar_drift' ? 1.12 : 1.0) *
+        (hasBarDrift ? 1.12 : 1.0) *
+        (hasForwardLeanDl ? 1.1 : 1.0) *
+        (hasBackwardHeelDl ? 1.08 : 1.0) *
+        (hasHipShoot ? 1.12 + 0.24 * hipShootConc : 1.0) *
         barbellLoadScale *
         phaseMult;
 
-      const erectorAct =
+      const erectorAct = clamp(
         (0.06 + 0.86 * lumbarEffort) *
-        (isSumo ? 0.68 : 1.08) *
-        (1 + wideGripFactor * 0.1) *
-        roundErectorBoost *
-        barbellLoadScale *
-        phaseMult;
+          (isSumo ? 0.68 : 1.08) *
+          (1 + wideGripFactor * 0.1) *
+          roundErectorBoost *
+          barbellLoadScale *
+          phaseMult +
+          0.44 * topHyperZone,
+        0,
+        0.98
+      );
 
       const dlKneeFlexGate = clamp((174 - kneeDeg) / 26, 0.16, 1.0);
       const quadAct =
         (0.05 + 0.84 * kneeEffort * dlKneeFlexGate) *
         (isSumo ? 1.14 : 0.72) *
-        (fault === 'lumbar_rounding' ? 0.72 : 1.0) *
+        (hasRounding ? 0.72 : 1.0) *
+        (hasHipShoot ? 0.62 : 1.0) *
+        (hasBackwardHeelDl ? 0.9 : 1.0) *
         barbellLoadScale *
         phaseMult;
 
@@ -730,37 +899,47 @@ function computeRawMuscleActivations(
         (0.1 + 0.56 * lumbarEffort) *
         (isSumo ? 0.88 : 1.08) *
         barDriftLatBoost *
+        (hasShruggedDl ? 0.84 : 1.0) *
         (1 + wideGripFactor * 0.2);
 
       // Grip & Upper Traps carry direct vertical gravitational tension whenever the bar is off the floor!
       const gripAct =
         (0.12 + 0.64 * barOffFloorFrac) *
         (1 + wideGripFactor * 0.1) *
+        (hasShruggedDl ? 1.14 : 1.0) *
         barbellLoadScale *
         (isConcentricPull ? 1.06 : 0.94);
 
       const trapAct =
         (0.12 + 0.56 * barOffFloorFrac + 0.16 * lumbarEffort) *
         (1 + wideGripFactor * 0.22 + asymNorm * 0.12) *
+        (hasShruggedDl ? 1.44 : 1.0) *
         barbellLoadScale;
 
       const rhomboidAct =
         (0.1 + 0.36 * barOffFloorFrac + 0.26 * lumbarEffort) *
         (1 + wideGripFactor * 0.2) *
-        (fault === 'bar_drift' ? 1.15 : 1.0);
+        (hasBarDrift ? 1.15 : 1.0) *
+        (hasShruggedDl ? 1.18 : 1.0);
 
       const obliqueAct = (0.08 + 0.54 * lumbarEffort) * (1 + asymNorm * 0.26);
-      const coreAct = 0.08 + 0.48 * lumbarEffort;
-      const brachialisAct = (0.08 + 0.36 * barOffFloorFrac) * barbellLoadScale;
+      const coreAct = (0.08 + 0.48 * lumbarEffort) * (1 - 0.34 * topHyperZone);
+      const brachialisAct =
+        (0.08 + 0.36 * barOffFloorFrac) * (hasShruggedDl ? 1.48 : 1.0) * barbellLoadScale;
       const rotatorCuffAct = 0.08 + 0.26 * barOffFloorFrac + 0.16 * lumbarEffort;
-      const calvesAct = 0.06 + 0.38 * kneeEffort;
-      const tibialisAct = (0.05 + 0.32 * kneeEffort) * (isSumo ? 1.12 : 0.92);
+      const calvesAct =
+        (0.06 + 0.38 * kneeEffort) *
+        (hasForwardLeanDl ? 1.24 : hasBackwardHeelDl ? 0.8 : 1.0);
+      const tibialisAct =
+        (0.05 + 0.32 * kneeEffort) *
+        (isSumo ? 1.12 : 0.92) *
+        (hasBackwardHeelDl ? 1.46 : 1.0);
       const neckAct = 0.07 + 0.24 * lumbarEffort + 0.1 * barOffFloorFrac;
 
       const dlErectorRole: MuscleRole =
-        isSumo && fault === 'none' && (!isCustom || erectorAct < 0.68)
+        isSumo && activeFaults.length === 0 && (!isCustom || erectorAct < 0.68)
           ? 'stabilizer'
-          : erectorAct >= 0.58 || !isSumo
+          : erectorAct >= 0.58 || !isSumo || hasHipShoot || hasHyperextHinge
           ? 'prime'
           : 'synergist';
       const dlQuadRole: MuscleRole =
@@ -777,7 +956,10 @@ function computeRawMuscleActivations(
       add('adductors', 'Adduttori dell’Anca', 'Adductor Magnus & Longus', isSumo ? 'prime' : 'synergist', adductorAct, 'primary');
       add('lats', 'Gran Dorsale', 'Latissimus Dorsi', isCustom && shoulderDeg >= 58 ? 'prime' : 'synergist', latAct, 'primary');
 
-      add('trapezius', 'Trapezio (Tenuta Carico)', 'Trapezius', 'synergist', trapAct, 'secondary');
+      add('trapezius', hasShruggedDl ? 'Trapezio (Scrollata Carico)' : 'Trapezio (Tenuta Carico)', 'Trapezius', hasShruggedDl ? 'prime' : 'synergist', trapAct, 'secondary');
+      if (hasShruggedDl) {
+        add('biceps', 'Bicipite (Flessione Gomito Sotto Carico)', 'Biceps Brachii', 'synergist', (0.52 + 0.28 * barOffFloorFrac) * barbellLoadScale, 'secondary');
+      }
       if (isCustom && shoulderDeg >= 55) {
         add(
           'deltoids',
@@ -793,10 +975,10 @@ function computeRawMuscleActivations(
       add('forearms', 'Presa & Avambracci', 'Finger & Wrist Flexors', 'stabilizer', gripAct, 'secondary');
       add('obliques', 'Obliqui & Quadrato Lombi', 'Obliquus & Quadratus Lumborum', 'stabilizer', obliqueAct, 'secondary');
       add('core', 'Core Addominale (IAP)', 'Rectus Abdominis', 'stabilizer', coreAct, 'secondary');
-      add('brachialis', 'Brachiale & Brachioradiale', 'Brachialis & Brachioradialis', 'stabilizer', brachialisAct, 'secondary');
+      add('brachialis', 'Brachiale & Brachioradiale', 'Brachialis & Brachioradialis', hasShruggedDl ? 'synergist' : 'stabilizer', brachialisAct, 'secondary');
       add('rotator_cuff', 'Cuffia dei Rotatori', 'Infraspinatus & Supraspinatus', 'stabilizer', rotatorCuffAct, 'secondary');
       add('calves', 'Polpacci (Equilibrio)', 'Gastrocnemius & Soleus', 'stabilizer', calvesAct, 'secondary');
-      add('tibialis', 'Tibiale & Peronieri', 'Tibialis Anterior & Fibularis', 'stabilizer', tibialisAct, 'secondary');
+      add('tibialis', 'Tibiale & Peronieri', 'Tibialis Anterior & Fibularis', hasBackwardHeelDl ? 'synergist' : 'stabilizer', tibialisAct, 'secondary');
       add('neck', 'Stabilizzatori Cervicali', 'Splenius & Scalenes', 'stabilizer', neckAct, 'secondary');
       break;
     }
@@ -807,7 +989,15 @@ function computeRawMuscleActivations(
       const torsoLean = Math.abs(frame.metrics.torsoLeanDeg ?? 6);
       const isPushing = !isCustom && p >= 0.02 && p <= 0.52;
       const isLowering = !isCustom && p > 0.52 && p <= 0.97;
-      const phaseMult = isCustom ? 1.0 : isPushing ? 1.07 : isLowering ? 0.85 : 0.74;
+      const phaseMult = isCustom
+        ? 1.0
+        : isPushing
+        ? 1.07
+        : isLowering
+        ? 0.85
+        : hasIncompleteLockout
+        ? 0.88
+        : 0.74;
 
       // Instantaneous shoulder & elbow lever-arm torques: PEAK around forehead sticking point, DROP sharply at stacked overhead lockout!
       const shTorque = getTorqueNm('shoulder');
@@ -819,10 +1009,40 @@ function computeRawMuscleActivations(
       const elEffort = torqueToEffort(elTorque, elRefNm);
       const overheadStack = clamp((elbowDeg - 110) / 60, 0, 1);
 
-      const gripCm = clamp(settings.ohpGripWidthCm || 54, 40, 76);
+      const hasBarForwardOhp = hasFault('bar_forward');
+      const hasHyperextOhp = hasFault('lumbar_hyperext');
+      const hasProtractedOhp = hasFault('protracted_shoulders');
+      const hasFlareOhp = hasFault('elbow_flare_90');
+      const hasElbowDropOhp = hasFault('elbow_drop_press');
+      const hasKneesPushPress = hasFault('knees_push_press');
+      const pushDipWindow =
+        !isCustom && hasKneesPushPress
+          ? smoothstep(0.02, 0.22, p) * (1 - smoothstep(0.24, 0.42, p))
+          : 0;
+
+      const gripCm = getConstrainedGripHalfCm('ohp', anthro, settings) * 2;
+      const ohpGripHalf = gripCm / 2;
+      const ohpAlign = validatePressForearmAlignment(
+        'ohp',
+        frame.joints.elbow,
+        frame.joints.wrist,
+        ohpGripHalf,
+        ohpGripHalf,
+        activeFaults
+      );
       const gripNorm = clamp((gripCm - 42) / 32, 0, 1);
-      const gripDeltBias = lerp(0.86, 1.14, gripNorm) * (fault === 'bar_forward' ? 1.18 : 1.0);
-      const gripTriBias = lerp(1.18, 0.72, gripNorm);
+      const gripDeltBias =
+        lerp(0.86, 1.14, gripNorm) *
+        (hasBarForwardOhp ? 1.18 : 1.0) *
+        (hasProtractedOhp ? 1.16 : 1.0) *
+        (hasFlareOhp ? 1.14 : 1.0) *
+        (hasElbowDropOhp ? 0.9 : 1.0) *
+        (1 - 0.26 * pushDipWindow) *
+        (ohpAlign.isOutOfPressLine && !hasBarForwardOhp
+          ? 1 + ohpAlign.parasiticElbowFactor * 0.16
+          : 1.0);
+      const gripTriBias =
+        lerp(1.18, 0.72, gripNorm) * (hasElbowDropOhp ? 1.12 : 1.0) * (1 - 0.2 * pushDipWindow);
 
       // Deltoids & Triceps follow true instantaneous lever-arm torque (darkest at sticking point, pale at overhead stack!)
       const deltAct =
@@ -835,9 +1055,12 @@ function computeRawMuscleActivations(
       const trapAct =
         (0.1 + 0.36 * shEffort + 0.34 * overheadStack) *
         lerp(0.86, 1.14, gripNorm) *
+        (hasProtractedOhp ? 1.32 : 1.0) *
         barbellLoadScale;
       const serratusAct =
-        (0.1 + 0.38 * shEffort + 0.34 * overheadStack) * barbellLoadScale;
+        (0.1 + 0.38 * shEffort + 0.34 * overheadStack) *
+        (hasProtractedOhp ? 1.16 : 1.0) *
+        barbellLoadScale;
 
       const upperPecAct =
         (0.05 + 0.58 * shEffort * (1 - overheadStack * 0.45)) *
@@ -847,7 +1070,11 @@ function computeRawMuscleActivations(
 
       const rotatorCuffAct =
         (0.08 + 0.56 * shEffort + 0.14 * overheadStack) *
-        (fault === 'bar_forward' ? 1.2 : 1.0) *
+        Math.max(
+          hasBarForwardOhp ? 1.2 : 1.0,
+          hasProtractedOhp || hasFlareOhp || hasElbowDropOhp ? 1.26 : 1.0,
+          1 + ohpAlign.parasiticElbowFactor * 0.24
+        ) *
         (1 + clamp(lumbarCompCm * 0.03, 0, 0.2) + asymNorm * 0.2);
 
       // Spine stabilizers respond to horizontal bar-to-lumbar lever arm + hyperextension layback
@@ -856,28 +1083,37 @@ function computeRawMuscleActivations(
         0.08,
         1.15
       );
-      const ohpMobHyperext = fault !== 'lumbar_hyperext' && lumbarCompCm > 1.5;
+      const ohpMobHyperext = !hasHyperextOhp && lumbarCompCm > 1.5;
       const erectorAct =
         (0.08 + 0.54 * spineLeverEffort) *
-        (fault === 'lumbar_hyperext' ? 1.65 : ohpMobHyperext ? 1.28 : 1.0) *
+        (hasHyperextOhp ? 1.65 : ohpMobHyperext ? 1.28 : 1.0) *
         barbellLoadScale;
       const coreAct =
         (0.1 + 0.46 * Math.max(shEffort, overheadStack * 0.65)) *
-        (fault === 'lumbar_hyperext' ? 0.72 : 1.0);
+        (hasHyperextOhp ? 0.72 : 1.0);
       const obliqueAct =
         (0.1 + 0.44 * Math.max(shEffort, overheadStack * 0.6)) *
-        (fault === 'lumbar_hyperext' ? 0.78 : 1.06) *
-        (1 + asymNorm * 0.24);
+        (hasHyperextOhp ? 0.78 : 1.06) *
+        (1 + asymNorm * 0.26);
       const gluteAct = 0.09 + 0.34 * Math.max(shEffort, overheadStack * 0.6);
-      const rhomboidAct = 0.08 + 0.34 * Math.max(shEffort, overheadStack * 0.55);
-      const foreAct = (0.1 + 0.38 * elEffort + 0.12 * overheadStack) * barbellLoadScale;
+      const rhomboidAct =
+        (0.08 + 0.34 * Math.max(shEffort, overheadStack * 0.55)) *
+        (hasProtractedOhp ? 0.64 : 1.0);
+      const foreAct =
+        (0.1 + 0.38 * elEffort + 0.12 * overheadStack) *
+        Math.max(hasBarForwardOhp || hasElbowDropOhp ? 1.26 : 1.0, 1 + ohpAlign.parasiticElbowFactor * 0.44) *
+        barbellLoadScale;
       const neckAct =
-        (0.07 + 0.3 * shEffort + 0.1 * overheadStack) * (fault === 'lumbar_hyperext' ? 1.32 : 1.0);
+        (0.07 + 0.3 * shEffort + 0.1 * overheadStack) *
+        (hasHyperextOhp || hasProtractedOhp ? 1.32 : 1.0);
       const abductorAct = 0.08 + 0.28 * Math.max(shEffort, overheadStack * 0.5);
-      const calvesAct = 0.07 + 0.24 * Math.max(shEffort, overheadStack * 0.45);
+      const calvesAct =
+        (0.07 + 0.24 * Math.max(shEffort, overheadStack * 0.45)) *
+        (1 + 1.15 * pushDipWindow);
+      const quadPushAct = 0.14 + 0.68 * pushDipWindow;
 
       const ohpErectorOverload =
-        fault === 'lumbar_hyperext' || (isCustom && (torsoLean >= 16 || erectorAct >= 0.72));
+        hasHyperextOhp || (isCustom && (torsoLean >= 16 || erectorAct >= 0.72));
       const ohpErectorRole: MuscleRole = ohpErectorOverload
         ? 'prime'
         : isCustom && (torsoLean >= 10 || erectorAct >= 0.52)
@@ -886,25 +1122,28 @@ function computeRawMuscleActivations(
 
       add('deltoids', 'Deltoidi (Ant. & Lat.)', 'Deltoideus', 'prime', deltAct, 'primary');
       add('triceps', 'Tricipite Brachiale', 'Triceps Brachii', gripNorm > 0.72 ? 'synergist' : 'prime', tricepsAct, 'primary');
-      add('trapezius', 'Trapezio Superiore', 'Trapezius Pars Descendens', 'synergist', trapAct, 'primary');
+      add('trapezius', 'Trapezio Superiore', 'Trapezius Pars Descendens', hasProtractedOhp ? 'prime' : 'synergist', trapAct, 'primary');
       add('serratus', 'Gran Dentato (Rot. Scapolare)', 'Serratus Anterior', 'synergist', serratusAct, 'primary');
       if (ohpErectorRole !== 'stabilizer') {
         add('erector', 'Erettori (Sovraccarico L5)', 'Erector Spinae', ohpErectorRole, erectorAct, 'primary');
       }
       add('core', 'Core & Addominali', 'Rectus Abdominis', 'stabilizer', coreAct, 'primary');
 
-      add('rotator_cuff', 'Cuffia dei Rotatori', 'Supraspinatus & Infraspinatus', fault === 'bar_forward' || (isCustom && shMoment > 14) ? 'synergist' : 'stabilizer', rotatorCuffAct, 'secondary');
+      add('rotator_cuff', 'Cuffia dei Rotatori', 'Supraspinatus & Infraspinatus', hasBarForwardOhp || hasProtractedOhp || hasFlareOhp || hasElbowDropOhp || ohpAlign.isOutOfPressLine || (isCustom && shMoment > 14) ? 'synergist' : 'stabilizer', rotatorCuffAct, 'secondary');
       add('pectorals', 'Pettorale Clavicolare', 'Pectoralis Major Clavicularis', 'synergist', upperPecAct, 'secondary');
       add('obliques', 'Obliqui & Trasverso', 'Obliquus & Transversus', 'stabilizer', obliqueAct, 'secondary');
       if (ohpErectorRole === 'stabilizer') {
         add('erector', 'Erettori Spinali', 'Erector Spinae', 'stabilizer', erectorAct, 'secondary');
+      }
+      if (hasKneesPushPress) {
+        add('quadriceps', 'Quadricipiti (Push-Press Gambe)', 'Quadriceps Femoris', pushDipWindow > 0.18 ? 'synergist' : 'stabilizer', quadPushAct, 'secondary');
       }
       add('rhomboids', 'Romboidi (Scapole)', 'Rhomboideus Major/Minor', 'stabilizer', rhomboidAct, 'secondary');
       add('gluteus', 'Glutei (Stabilità Pelvica)', 'Gluteus Maximus', 'stabilizer', gluteAct, 'secondary');
       add('abductors', 'Medio Gluteo (Equilibrio)', 'Gluteus Medius & TFL', 'stabilizer', abductorAct, 'secondary');
       add('forearms', 'Avambracci (Presa)', 'Wrist Stabilizers', 'stabilizer', foreAct, 'secondary');
       add('neck', 'Stabilizzatori Cervicali', 'SCM & Scalenes', 'stabilizer', neckAct, 'secondary');
-      add('calves', 'Polpacci (Base Appoggio)', 'Gastrocnemius & Soleus', 'stabilizer', calvesAct, 'secondary');
+      add('calves', 'Polpacci (Base Appoggio)', 'Gastrocnemius & Soleus', hasKneesPushPress && pushDipWindow > 0.18 ? 'synergist' : 'stabilizer', calvesAct, 'secondary');
       break;
     }
 
@@ -933,69 +1172,112 @@ function computeRawMuscleActivations(
         ? 1 + clamp(Math.abs(frame.com.x) / 22, 0, 0.45) + hollowLSit * 0.4
         : 1.0;
 
-      const gripCm = clamp(settings.pullupGripWidthCm || 54, 34, 88);
+      const hasNeckPoke = hasFault('neck_poke');
+      const hasKipping = hasFault('kipping_swing');
+      const hasBicepsArmPull = hasFault('biceps_arm_pull');
+      const hasChinOnly = hasFault('chin_only_short_pull');
+      const hasHyperextPull = hasFault('lumbar_hyperext_pull');
+
+      const gripCm = getConstrainedGripHalfCm('pullup', anthro, settings) * 2;
+      const pullGripHalf = gripCm / 2;
+      const pullAlign = validateLimbAlignment(
+        'pullup',
+        frame.joints.elbow,
+        frame.joints.wrist,
+        pullGripHalf,
+        pullGripHalf,
+        activeFaults
+      );
       const gripNorm = clamp((gripCm - 36) / 48, 0, 1);
 
-      const faultLatMod = fault === 'neck_poke' ? 0.68 : fault === 'kipping_swing' ? 0.82 : 1.0;
-      const faultTrapBoost = fault === 'neck_poke' ? 1.38 : 1.0;
+      const faultLatMod =
+        (hasNeckPoke ? 0.68 : 1.0) *
+        (hasKipping ? 0.82 : 1.0) *
+        (hasBicepsArmPull ? 0.76 : 1.0) *
+        (hasChinOnly ? 0.8 : 1.0) *
+        (pullAlign.isOutOfPullLine ? 1 - pullAlign.parasiticElbowFactor * 0.22 : 1.0);
+      const faultTrapBoost =
+        (hasNeckPoke ? 1.38 : 1.0) * (hasBicepsArmPull ? 1.28 : 1.0) * (hasChinOnly ? 0.82 : 1.0);
       const wideLatBoost = lerp(0.86, 1.14, gripNorm) * faultLatMod;
-      const narrowBicepBoost = lerp(1.16, 0.76, gripNorm);
+      const narrowBicepBoost =
+        lerp(1.16, 0.76, gripNorm) *
+        (hasBicepsArmPull ? 1.28 : 1.0) *
+        (hasChinOnly ? 1.08 : 1.0);
 
       // Lats & scapular retractors follow shoulder lever-arm torque; Biceps & Brachialis follow elbow lever-arm torque!
       const latAct = (0.05 + 0.88 * shEffort) * wideLatBoost * loadBoost * phaseMult;
       const brachialisAct =
-        (0.05 + 0.88 * elEffort) * lerp(1.12, 0.86, gripNorm) * loadBoost * phaseMult;
+        (0.05 + 0.88 * elEffort) *
+        lerp(1.12, 0.86, gripNorm) *
+        (hasBicepsArmPull ? 1.24 : 1.0) *
+        (hasChinOnly ? 1.06 : 1.0) *
+        loadBoost *
+        phaseMult;
       const bicepsAct = (0.05 + 0.82 * elEffort) * narrowBicepBoost * loadBoost * phaseMult;
 
       const rhomboidAct =
         (0.05 + 0.68 * shEffort) *
         lerp(0.84, 1.1, gripNorm) *
-        (fault === 'neck_poke' ? 0.74 : 1.0) *
+        (hasNeckPoke ? 0.74 : 1.0) *
+        (hasBicepsArmPull ? 0.76 : 1.0) *
+        (hasChinOnly ? 0.72 : 1.0) *
         phaseMult;
       const trapAct = (0.05 + 0.66 * shEffort) * lerp(0.82, 1.14, gripNorm) * faultTrapBoost * phaseMult;
       const postDeltAct = (0.05 + 0.66 * shEffort) * lerp(0.86, 1.14, gripNorm) * phaseMult;
 
       // Forearms/Grip sustain continuous vertical hanging tension even at dead hang!
       const foreAct =
-        (0.46 + 0.32 * elEffort) * lerp(1.08, 0.94, gripNorm) * loadBoost;
+        (0.46 + 0.32 * elEffort) *
+        lerp(1.08, 0.94, gripNorm) *
+        (hasBicepsArmPull ? 1.28 : 1.0) *
+        (pullAlign.isOutOfPullLine ? 1 + pullAlign.parasiticElbowFactor * 0.28 : 1.0) *
+        loadBoost;
 
       const rotatorCuffAct =
         (0.09 + 0.56 * shEffort) *
-        (fault === 'neck_poke' ? 1.28 : 1.0) *
+        Math.max(
+          hasNeckPoke || hasBicepsArmPull ? 1.28 : 1.0,
+          pullAlign.isOutOfPullLine ? 1 + pullAlign.parasiticElbowFactor * 0.26 : 1.0
+        ) *
         (1 + clamp(lumbarCompCm * 0.032, 0, 0.2) + asymNorm * 0.22);
       const serratusAct = (0.06 + 0.44 * shEffort) * phaseMult;
       const pecAssistAct = (0.05 + 0.4 * shEffort) * lerp(1.14, 0.86, gripNorm) * phaseMult;
 
       const coreAct =
-        (0.08 + 0.46 * pullEffort) * (fault === 'kipping_swing' ? 1.35 : 1.0) * swingCoreBoost;
+        (0.08 + 0.46 * pullEffort) *
+        (hasKipping ? 1.35 : 1.0) *
+        (hasHyperextPull ? 0.68 : 1.0) *
+        swingCoreBoost;
       const hipFlexorAct =
         (0.07 + 0.46 * pullEffort + hollowLSit * 0.38) *
-        (fault === 'kipping_swing' ? 1.44 : 1.05) *
+        (hasKipping ? 1.44 : 1.05) *
+        (hasHyperextPull ? 0.72 : 1.0) *
         swingCoreBoost;
       const obliqueAct =
         (0.08 + 0.44 * pullEffort) *
-        (fault === 'kipping_swing' ? 1.3 : 1.0) *
+        (hasKipping ? 1.3 : 1.0) *
+        (hasHyperextPull ? 0.74 : 1.0) *
         (1 + asymNorm * 0.26) *
         swingCoreBoost;
       const adductorAct = 0.07 + 0.28 * pullEffort + hollowLSit * 0.18;
-      const neckAct = (0.06 + 0.3 * shEffort) * (fault === 'neck_poke' ? 1.7 : 0.94);
+      const neckAct = (0.06 + 0.3 * shEffort) * (hasNeckPoke ? 1.7 : 0.94);
 
-      add('lats', 'Gran Dorsale & Grande Rotondo', 'Latissimus Dorsi & Teres Major', fault === 'neck_poke' ? 'synergist' : 'prime', latAct, 'primary');
+      add('lats', 'Gran Dorsale & Grande Rotondo', 'Latissimus Dorsi & Teres Major', hasNeckPoke || hasBicepsArmPull ? 'synergist' : 'prime', latAct, 'primary');
       add('brachialis', 'Brachiale & Brachioradiale', 'Brachialis & Brachioradialis', 'prime', brachialisAct, 'primary');
-      add('biceps', 'Bicipite Brachiale', 'Biceps Brachii', gripNorm > 0.65 ? 'synergist' : 'prime', bicepsAct, 'primary');
+      add('biceps', 'Bicipite Brachiale', 'Biceps Brachii', gripNorm > 0.65 && !hasBicepsArmPull ? 'synergist' : 'prime', bicepsAct, 'primary');
       add('rhomboids', 'Romboidi (Adduzione Scapole)', 'Rhomboideus Major/Minor', 'synergist', rhomboidAct, 'primary');
       add('trapezius', 'Trapezio Inferiore/Medio', 'Trapezius', 'synergist', trapAct, 'primary');
       add('deltoids', 'Deltoide Posteriore', 'Deltoideus Pars Spinalis', 'synergist', postDeltAct, 'primary');
 
       add('rotator_cuff', 'Cuffia dei Rotatori', 'Infraspinatus & Teres Minor', 'synergist', rotatorCuffAct, 'secondary');
-      add('forearms', 'Avambracci & Presa', 'Finger & Wrist Flexors', 'stabilizer', foreAct, 'secondary');
+      add('forearms', 'Avambracci & Presa', 'Finger & Wrist Flexors', hasBicepsArmPull ? 'synergist' : 'stabilizer', foreAct, 'secondary');
       add('serratus', 'Gran Dentato & Piccolo Pett.', 'Serratus Anterior & Pec Minor', 'stabilizer', serratusAct, 'secondary');
       add('pectorals', 'Pettorale (Adduzione Omero)', 'Pectoralis Major', 'stabilizer', pecAssistAct, 'secondary');
       add('core', 'Core (Hollow Body)', 'Rectus Abdominis', hollowLSit > 0.5 ? 'synergist' : 'stabilizer', coreAct, 'secondary');
       add('obliques', 'Obliqui & Trasverso', 'Obliquus & Transversus', 'stabilizer', obliqueAct, 'secondary');
       add('hip_flexors', 'Flessori Anca (Equilibrio Gambe)', 'Iliopsoas & Sartorius', hollowLSit > 0.45 ? 'synergist' : 'stabilizer', hipFlexorAct, 'secondary');
       add('adductors', 'Adduttori (Tenuta Gambe)', 'Adductor Longus & Magnus', 'stabilizer', adductorAct, 'secondary');
-      add('neck', 'Cervicali (Controllo Testa)', 'SCM & Splenius', fault === 'neck_poke' ? 'synergist' : 'stabilizer', neckAct, 'secondary');
+      add('neck', 'Cervicali (Controllo Testa)', 'SCM & Splenius', hasNeckPoke ? 'synergist' : 'stabilizer', neckAct, 'secondary');
       break;
     }
 
@@ -1005,8 +1287,11 @@ function computeRawMuscleActivations(
       const armPos = settings.crunchArmPos ?? 'chest';
       const addedKg = clamp(settings.crunchAddedKg ?? 0, 0, 25);
 
-      const isSitup = fault === 'hip_flexor_situp' || (isCustom && torsoElevDeg > 34 && spineFlexDeg < 14);
-      const isNeckPull = fault === 'neck_pull';
+      const isSitup =
+        hasFault('hip_flexor_situp') || (isCustom && torsoElevDeg > 34 && spineFlexDeg < 14);
+      const isNeckPull = hasFault('neck_pull');
+      const hasPelvisLift = hasFault('pelvis_lift_crunch');
+      const hasElbowSwing = hasFault('elbow_swing_crunch');
       const isConcentric = !isCustom && p >= 0.02 && p <= 0.52;
       const isEccentric = !isCustom && p > 0.52 && p <= 0.97;
       const phaseMult = isCustom ? 1.0 : isConcentric ? 1.06 : isEccentric ? 0.85 : 0.7;
@@ -1028,19 +1313,27 @@ function computeRawMuscleActivations(
       // Rectus Abdominis & Obliques track real gravitational spine lever-arm torque!
       const coreAct =
         (0.05 + 0.86 * spineEffort) *
-        (isSitup ? 0.66 : isNeckPull ? 0.82 : 1.0) *
+        (isSitup ? 0.66 : isNeckPull || hasElbowSwing ? 0.82 : 1.0) *
+        (hasPelvisLift ? 0.74 : 1.0) *
         phaseMult;
 
       const obliqueAct =
         (0.05 + 0.78 * spineEffort) *
         (1 + asymNorm * 0.26) *
-        (isSitup ? 0.72 : 1.0) *
+        (isSitup ? 0.72 : hasPelvisLift ? 0.78 : hasElbowSwing ? 0.86 : 1.0) *
         phaseMult;
 
       // Hip flexors track real instantaneous hip torque (low in strict crunch, DARKEST peak in rigid Sit-Up!)
       const hipFlexorAct = isSitup
         ? (0.06 + 0.88 * Math.max(hipEffort, spineEffort * 0.85)) * phaseMult
-        : (0.05 + 0.62 * hipEffort + 0.14 * spineEffort) * phaseMult;
+        : clamp(
+            (0.05 + 0.62 * hipEffort + 0.14 * spineEffort) *
+              (hasPelvisLift ? 1.42 : 1.0) *
+              phaseMult +
+              (hasPelvisLift ? 0.16 : 0),
+            0,
+            0.96
+          );
 
       // Live geometric arm elevation & real shoulder gravitational torque (reacts immediately in Posa Manuale!)
       const armReachCm = Math.max(20, anthro.upperArmCm + anthro.forearmCm);
@@ -1078,18 +1371,26 @@ function computeRawMuscleActivations(
         (0.05 + 0.42 * spineEffort + 0.24 * shoulderHoldEffort) *
         (1 + 0.2 * liveOverheadFrac);
 
-      const deltAct =
-        0.05 +
-        0.72 * shoulderHoldEffort +
-        0.14 * spineEffort * (0.4 + 0.6 * liveOverheadFrac);
+      const deltAct = clamp(
+        (0.05 + 0.72 * shoulderHoldEffort + 0.14 * spineEffort * (0.4 + 0.6 * liveOverheadFrac)) *
+          (hasElbowSwing ? 1.42 : 1.0) +
+          (hasElbowSwing ? 0.16 : 0),
+        0,
+        0.92
+      );
 
-      const pecAct =
+      const pecAct = clamp(
         (0.05 + 0.26 * spineEffort + (addedKg > 0 ? 0.14 * liveChestFrac : 0)) *
-        (0.75 + 0.42 * liveChestFrac);
+          (0.75 + 0.42 * liveChestFrac) *
+          (hasElbowSwing ? 1.5 : 1.0) +
+          (hasElbowSwing ? 0.18 : 0),
+        0,
+        0.88
+      );
 
       const erectorAct = isSitup
         ? 0.08 + 0.56 * hipEffort
-        : 0.05 + 0.26 * spineEffort;
+        : clamp((0.05 + 0.26 * spineEffort) * (hasPelvisLift ? 1.48 : 1.0) + (hasPelvisLift ? 0.16 : 0), 0, 0.92);
       const quadAct = isSitup
         ? 0.08 + 0.58 * hipEffort
         : 0.05 + 0.26 * hipEffort + 0.1 * spineEffort;
@@ -1104,27 +1405,35 @@ function computeRawMuscleActivations(
         ? 0.06 + 0.22 * hipEffort
         : 0.05 + 0.14 * overallEffort;
       const adductorAct = 0.05 + 0.24 * overallEffort;
-      const gluteAct = 0.05 + 0.22 * overallEffort;
+      const gluteAct = clamp(
+        (0.05 + 0.22 * overallEffort) * (hasPelvisLift ? 1.52 : 1.0) + (hasPelvisLift ? 0.18 : 0),
+        0,
+        0.88
+      );
       const foreAct =
         addedKg > 0
           ? 0.08 + 0.22 * spineEffort + 0.36 * clamp(addedKg / 15, 0.25, 1.0) * (0.55 + 0.45 * shoulderHoldEffort)
           : 0.05 + 0.18 * spineEffort;
 
-      add('core', 'Retto Addominale', 'Rectus Abdominis', isSitup ? 'synergist' : 'prime', coreAct, 'primary');
-      add('obliques', 'Obliqui Esterni & Trasverso', 'Obliquus Externus & Transversus', isSitup ? 'synergist' : 'prime', obliqueAct, 'primary');
-      add('hip_flexors', 'Flessori Anca (Ileopsoas)', 'Iliopsoas & Rectus Femoris', isSitup ? 'prime' : 'synergist', hipFlexorAct, 'primary');
+      add('core', 'Retto Addominale', 'Rectus Abdominis', isSitup || hasPelvisLift ? 'synergist' : 'prime', coreAct, 'primary');
+      add('obliques', 'Obliqui Esterni & Trasverso', 'Obliquus Externus & Transversus', isSitup || hasPelvisLift ? 'synergist' : 'prime', obliqueAct, 'primary');
+      add('hip_flexors', 'Flessori Anca (Ileopsoas)', 'Iliopsoas & Rectus Femoris', isSitup || hasPelvisLift ? 'prime' : 'synergist', hipFlexorAct, 'primary');
       add('neck', 'Flessori Cervicali (SCM)', 'Sternocleidomastoideus', isNeckPull ? 'prime' : 'stabilizer', neckAct, 'primary');
       add('serratus', 'Gran Dentato (Serrato Ant.)', 'Serratus Anterior', 'synergist', serratusAct, 'secondary');
       add(
         'deltoids',
-        isEffectivelyOverhead ? 'Deltoide (Tenuta Overhead)' : 'Deltoide Anteriore',
+        hasElbowSwing
+          ? 'Deltoide (Slancio Braccia)'
+          : isEffectivelyOverhead
+          ? 'Deltoide (Tenuta Overhead)'
+          : 'Deltoide Anteriore',
         'Deltoideus',
-        isEffectivelyOverhead && deltAct >= 0.4 ? 'synergist' : 'stabilizer',
+        hasElbowSwing || (isEffectivelyOverhead && deltAct >= 0.4) ? 'synergist' : 'stabilizer',
         deltAct,
         'secondary'
       );
-      add('pectorals', 'Gran Pettorale (Chiusura)', 'Pectoralis Major', 'stabilizer', pecAct, 'secondary');
-      add('erector', isSitup ? 'Erettori (Taglio Lombare)' : 'Erettori Spinali (Eccentrica)', 'Erector Spinae', isSitup ? 'synergist' : 'stabilizer', erectorAct, 'secondary');
+      add('pectorals', hasElbowSwing ? 'Gran Pettorale (Slancio Avanti)' : 'Gran Pettorale (Chiusura)', 'Pectoralis Major', hasElbowSwing ? 'synergist' : 'stabilizer', pecAct, 'secondary');
+      add('erector', isSitup || hasPelvisLift ? 'Erettori (Ponte / Taglio Lombare)' : 'Erettori Spinali (Eccentrica)', 'Erector Spinae', isSitup || hasPelvisLift ? 'synergist' : 'stabilizer', erectorAct, 'secondary');
       add('quadriceps', 'Quadricipiti (Retto Femorale)', 'Quadriceps Femoris', isSitup ? 'synergist' : 'stabilizer', quadAct, 'secondary');
       add('hamstrings', 'Femorali (Ancoraggio Talloni)', 'Biceps Femoris & Semitendinosus', 'stabilizer', hamAct, 'secondary');
       add(
@@ -1137,7 +1446,7 @@ function computeRawMuscleActivations(
       );
       add('calves', 'Polpacci (Appoggio Piede)', 'Gastrocnemius & Soleus', 'stabilizer', calvesAct, 'secondary');
       add('adductors', 'Adduttori (Stabilità Bacino)', 'Adductor Longus & Magnus', 'stabilizer', adductorAct, 'secondary');
-      add('gluteus', 'Glutei (Retroversione Pelvica)', 'Gluteus Maximus', 'stabilizer', gluteAct, 'secondary');
+      add('gluteus', hasPelvisLift ? 'Glutei (Stacco Bacino)' : 'Glutei (Retroversione Pelvica)', 'Gluteus Maximus', hasPelvisLift ? 'synergist' : 'stabilizer', gluteAct, 'secondary');
       if (addedKg > 0 || armPos === 'head') {
         add(
           'forearms',
@@ -1724,7 +2033,8 @@ function computeFrameLineOfPullAndTorque(
       ? clamp(settings.crunchAddedKg || 0, 0, 25)
       : clamp(settings.barbellLoadKg || 100, 20, 350);
   const sysForceN = (bwKg + extLoadKg) * 9.81;
-  const fault = settings.technicalFault;
+  const hasLopFault = (id: Parameters<typeof hasTechnicalFault>[1]) =>
+    hasTechnicalFault(settings, id);
   const isSupine = exerciseId === 'bench' || exerciseId === 'crunch';
   const facingSign = isSupine ? -1 : 1;
 
@@ -1755,12 +2065,13 @@ function computeFrameLineOfPullAndTorque(
   const elbowFlexDeg = clamp(180 - elbowDeg, 0, 150);
   const shAbductDeg = clamp(frame.metrics.shoulderAngleDeg ?? 55, 0, 180);
   const lumbarCompCm = Math.abs(frame.lumbarCurveOffsetCm ?? 0);
-  const asymNorm = clamp(
+  const rawAsymNorm = clamp(
     (Math.abs(settings.unilateralBiasPct ?? 0) / 25) * 0.72 +
       (Math.abs(settings.ankleAsymmetryDeg ?? 0) / 12) * 0.45,
     0,
     1
   );
+  const asymNorm = hasLopFault('asym_tilt_overload') ? Math.max(rawAsymNorm, 0.62) : rawAsymNorm;
 
   // --- 2. 3D Trunk Basis & 3D Humerus Vector (Real Line of Pull Projections) ---
   const trDx = frame.joints.shoulder.x - frame.joints.hip.x;
@@ -1783,9 +2094,21 @@ function computeFrameLineOfPullAndTorque(
       ? clamp(((settings.sumoStanceWidthCm || 98) - 68) / 58, 0.4, 1.2)
       : 0.25;
   const benchStanceNorm = clamp(((settings.benchStanceWidthCm || 56) - 32) / 52, 0, 1);
-  const pullGripNorm = clamp(((settings.pullupGripWidthCm || 54) - 34) / 54, 0, 1);
-  const benchGripNorm = clamp(((settings.benchGripWidthCm || 62) - 40) / 42, 0, 1);
-  const ohpGripNorm = clamp(((settings.ohpGripWidthCm || 54) - 40) / 36, 0, 1);
+  const pullGripNorm = clamp(
+    (getConstrainedGripHalfCm('pullup', anthro, settings) * 2 - 34) / 54,
+    0,
+    1
+  );
+  const benchGripNorm = clamp(
+    (getConstrainedGripHalfCm('bench', anthro, settings) * 2 - 40) / 42,
+    0,
+    1
+  );
+  const ohpGripNorm = clamp(
+    (getConstrainedGripHalfCm('ohp', anthro, settings) * 2 - 40) / 36,
+    0,
+    1
+  );
   const heelLiftCm = settings.squatHeelLiftCm || 0;
   const footOutNorm = clamp(((settings.footAngleDeg ?? 18) + 10) / 50, 0, 1);
 
@@ -1802,7 +2125,8 @@ function computeFrameLineOfPullAndTorque(
   const gluteLop =
     clamp(
       (0.72 + 0.25 * Math.sin(clamp((hipFlexDeg + 16) / 132, 0.08, 0.94) * Math.PI)) *
-        (fault === 'knee_valgus' ? 0.78 : fault === 'butt_wink' ? 0.88 : 1.0) *
+        (hasLopFault('knee_valgus') ? 0.78 : 1.0) *
+        (hasLopFault('butt_wink') ? 0.88 : 1.0) *
         (0.92 + 0.08 * squatStanceNorm),
       0.45,
       0.98
@@ -1813,7 +2137,8 @@ function computeFrameLineOfPullAndTorque(
     clamp(0.78 + 0.26 * stanceFactor + 0.1 * footOutNorm, 0.72, 1.2) *
     femurScale;
   const adductorLop = clamp(
-    0.32 + 0.56 * smoothstep(24, 98, hipFlexDeg) * clamp(stanceFactor, 0.65, 1.15),
+    (0.32 + 0.56 * smoothstep(24, 98, hipFlexDeg) * clamp(stanceFactor, 0.65, 1.15)) *
+      (hasLopFault('knee_varus') ? 0.84 : 1.0),
     0.28,
     0.94
   );
@@ -1831,8 +2156,9 @@ function computeFrameLineOfPullAndTorque(
     (3.4 + 1.65 * Math.sin(clamp(kneeFlexDeg / 124, 0.06, 0.94) * Math.PI)) * femurScale;
   const quadLop = clamp(
     (0.76 + 0.22 * Math.sin(clamp(kneeFlexDeg / 118, 0.1, 0.92) * Math.PI)) *
-      (exerciseId === 'squat' && settings.squatBarPos === 'high' ? 1.03 : 0.97),
-    0.62,
+      (exerciseId === 'squat' && settings.squatBarPos === 'high' ? 1.03 : 0.97) *
+      (hasLopFault('knee_varus') ? 0.92 : 1.0),
+    0.6,
     0.98
   );
 
@@ -1842,7 +2168,8 @@ function computeFrameLineOfPullAndTorque(
 
   const abductorRIntCm = 4.3 * femurScale;
   const abductorLop = clamp(
-    (0.56 + 0.32 * stanceFactor) * (fault === 'knee_valgus' ? 0.62 : 1.0),
+    (0.56 + 0.32 * stanceFactor) *
+      (hasLopFault('knee_valgus') ? 0.62 : hasLopFault('knee_varus') ? 0.72 : 1.0),
     0.38,
     0.92
   );
@@ -1850,19 +2177,31 @@ function computeFrameLineOfPullAndTorque(
   const calvesRIntCm = 4.8 * tibiaScale;
   const calvesLop = clamp(0.84 - heelLiftCm * 0.03, 0.64, 0.92);
   const tibialisRIntCm = 3.2 * tibiaScale;
-  const tibialisLop = 0.76;
+  const tibialisLop = hasLopFault('backward_heel_shift') ? 0.86 : 0.76;
 
   const erectorRIntCm = clamp(
     (5.5 - Math.min(1.2, lumbarCompCm * 0.1)) * torsoScale,
     3.6,
     6.8
   );
-  const erectorLop = clamp(0.94 - lumbarCompCm * 0.025, 0.6, 0.96);
+  const erectorLop = clamp(
+    (0.94 - lumbarCompCm * 0.025) *
+      (hasLopFault('good_morning_squat') || hasLopFault('hip_shoot_early') ? 0.9 : 1.0),
+    0.6,
+    0.96
+  );
 
   const coreRIntCm = 9.4 * torsoScale;
   const coreLop =
     exerciseId === 'crunch'
-      ? clamp(fault === 'hip_flexor_situp' ? 0.7 : 0.95 - Math.max(0, torsoLeanFromFrame(frame) - 42) * 0.005, 0.55, 0.96)
+      ? clamp(
+          (hasLopFault('hip_flexor_situp')
+            ? 0.7
+            : 0.95 - Math.max(0, torsoLeanFromFrame(frame) - 42) * 0.005) *
+            (hasLopFault('pelvis_lift_crunch') ? 0.8 : 1.0),
+          0.54,
+          0.96
+        )
       : 0.82;
   const obliquesRIntCm = 7.6 * torsoScale;
   const obliquesLop = clamp(0.68 + 0.16 * asymNorm + (exerciseId === 'crunch' ? 0.12 : 0), 0.6, 0.92);
@@ -1872,8 +2211,10 @@ function computeFrameLineOfPullAndTorque(
     (0.58 + 0.4 * humLat) *
       (1 - Math.max(0, humUp - 0.16) * 0.62) *
       (1 - Math.max(0, shAbductDeg - 64) / 88) *
+      (hasLopFault('protracted_shoulders') ? 0.86 : 1.0) *
+      (hasLopFault('excessive_tuck') ? 0.78 : 1.0) *
       lerp(0.82, 1.06, benchGripNorm),
-    0.36,
+    0.34,
     0.97
   );
   const pecLop =
@@ -1895,7 +2236,12 @@ function computeFrameLineOfPullAndTorque(
           0.95
         )
       : exerciseId === 'ohp'
-      ? clamp(0.68 + 0.28 * Math.sin(clamp(shAbductDeg / 150, 0.15, 0.95) * Math.PI), 0.62, 0.96)
+      ? clamp(
+          (0.68 + 0.28 * Math.sin(clamp(shAbductDeg / 150, 0.15, 0.95) * Math.PI)) *
+            (hasLopFault('elbow_drop_press') ? 0.84 : 1.0),
+          0.56,
+          0.96
+        )
       : exerciseId === 'pullup'
       ? clamp(0.54 + 0.3 * (1 - clamp(humUp, 0, 1)), 0.45, 0.88)
       : 0.66;
@@ -2101,20 +2447,24 @@ function computeFrameLineOfPullAndTorque(
   // A) Hip Joint
   if (rawHipNm > 1e-3) {
     if (exerciseId === 'crunch') {
-      const isSitup = fault === 'hip_flexor_situp' || hipFlexDeg > 58;
+      const isSitup = hasLopFault('hip_flexor_situp') || hipFlexDeg > 58;
+      const isPelvisLift = hasLopFault('pelvis_lift_crunch');
       splitJointTorque(rawHipNm, 'hipNm', 3.4 * femurScale, [
-        ['hip_flexors', isSitup ? 1.28 : 1.05],
+        ['hip_flexors', isSitup || isPelvisLift ? 1.32 : 1.05],
         ['quadriceps', isSitup ? 0.52 : 0.38],
         ['tibialis', isSitup ? 0.34 : 0.2],
         ['hamstrings', 0.2],
         ['adductors', 0.14],
       ]);
     } else {
+      const gmOrShoot =
+        (exerciseId === 'squat' && hasLopFault('good_morning_squat')) ||
+        (exerciseId === 'deadlift' && hasLopFault('hip_shoot_early'));
       splitJointTorque(rawHipNm, 'hipNm', 5.2 * femurScale, [
         ['gluteus', 1.38],
         ['adductors', exerciseId === 'squat' ? 0.88 : exerciseId === 'deadlift' ? 0.82 : 0.62],
-        ['hamstrings', exerciseId === 'deadlift' ? 1.14 : 0.72],
-        ['abductors', 0.22],
+        ['hamstrings', exerciseId === 'deadlift' ? (gmOrShoot ? 1.28 : 1.14) : gmOrShoot ? 1.04 : 0.72],
+        ['abductors', hasLopFault('knee_varus') ? 0.34 : 0.22],
       ]);
     }
   }
@@ -2130,31 +2480,43 @@ function computeFrameLineOfPullAndTorque(
 
   // C) Ankle Joint
   if (ankleTorqueNm > 1e-3) {
+    const isBackHeel = hasLopFault('backward_heel_shift');
     splitJointTorque(ankleTorqueNm, 'ankleNm', 4.4 * tibiaScale, [
-      ['calves', 1.2],
-      ['tibialis', 0.68],
+      ['calves', isBackHeel ? 0.76 : 1.2],
+      ['tibialis', isBackHeel ? 1.18 : 0.68],
     ]);
   }
 
   // D) Spine / Trunk
-  if (trunkTorqueNm > 1e-3) {
+  const dlHyperTrunkNm =
+    exerciseId === 'deadlift' && hasLopFault('lumbar_hyperext_hinge')
+      ? (0.38 * bwKg + 0.15 * extLoadKg) * 9.81 * 0.065 * smoothstep(0.35, 0.5, frame.progress) * (1 - smoothstep(0.5, 0.66, frame.progress))
+      : 0;
+  const effTrunkNm = trunkTorqueNm + dlHyperTrunkNm;
+  if (effTrunkNm > 1e-3) {
     if (exerciseId === 'crunch') {
-      const isSitup = fault === 'hip_flexor_situp';
-      splitJointTorque(trunkTorqueNm, 'trunkNm', 8.8 * torsoScale, [
-        ['core', isSitup ? 0.88 : 1.35],
+      const isSitup = hasLopFault('hip_flexor_situp');
+      splitJointTorque(effTrunkNm, 'trunkNm', 8.8 * torsoScale, [
+        ['core', isSitup || hasLopFault('pelvis_lift_crunch') ? 0.88 : 1.35],
         ['obliques', 0.96],
         ['serratus', 0.2],
-        ['neck', fault === 'neck_pull' ? 0.56 : 0.1],
+        ['neck', hasLopFault('neck_pull') ? 0.56 : 0.1],
       ]);
     } else if (exerciseId === 'bench') {
-      splitJointTorque(trunkTorqueNm, 'trunkNm', 5.4 * torsoScale, [
-        ['erector', benchHipLiftCm >= 2.0 ? 1.65 : 1.32],
-        ['gluteus', benchHipLiftCm >= 2.0 ? 0.78 : 0.22],
+      splitJointTorque(effTrunkNm, 'trunkNm', 5.4 * torsoScale, [
+        ['erector', benchHipLiftCm >= 2.0 || hasLopFault('glutes_off_bench') ? 1.65 : 1.32],
+        ['gluteus', benchHipLiftCm >= 2.0 || hasLopFault('glutes_off_bench') ? 0.78 : 0.22],
         ['obliques', 0.26],
       ]);
     } else {
-      splitJointTorque(trunkTorqueNm, 'trunkNm', 5.5 * torsoScale, [
-        ['erector', fault === 'butt_wink' || fault === 'lumbar_rounding' ? 1.65 : 1.4],
+      const erectorFault =
+        hasLopFault('butt_wink') ||
+        hasLopFault('lumbar_rounding') ||
+        hasLopFault('good_morning_squat') ||
+        hasLopFault('hip_shoot_early') ||
+        hasLopFault('lumbar_hyperext_hinge');
+      splitJointTorque(effTrunkNm, 'trunkNm', 5.5 * torsoScale, [
+        ['erector', erectorFault ? 1.66 : 1.4],
         ['core', 0.24],
         ['obliques', 0.22],
       ]);
@@ -2166,18 +2528,21 @@ function computeFrameLineOfPullAndTorque(
     const dlHangTorqueNm =
       (extLoadKg + bwKg * 0.1) * 9.81 * 0.065 * (frame.metrics.barHeightCm > 24 ? 1.0 : 0.5);
     const isSumo = settings.deadliftStyle === 'sumo';
+    const isShrugged = hasLopFault('shrugged_deadlift');
     splitJointTorque(dlHangTorqueNm, 'hangNm', 3.4 * armScale, [
-      ['lats', isSumo ? 0.85 : 1.1],
-      ['trapezius', 0.95],
-      ['forearms', 0.58],
-      ['rhomboids', 0.36],
+      ['lats', isSumo ? 0.85 : isShrugged ? 0.88 : 1.1],
+      ['trapezius', isShrugged ? 1.42 : 0.95],
+      ['forearms', isShrugged ? 0.72 : 0.58],
+      ['rhomboids', isShrugged ? 0.44 : 0.36],
       ['rotator_cuff', 0.22],
+      ...(isShrugged ? ([['biceps', 0.46], ['brachialis', 0.36]] as Array<[string, number]>) : []),
     ]);
   } else if (effShoulderNm > 1e-3) {
     if (exerciseId === 'bench') {
+      const isTuck = hasLopFault('excessive_tuck');
       splitJointTorque(effShoulderNm, 'shoulderNm', 4.2 * armScale, [
-        ['pectorals', 1.42],
-        ['deltoids', 0.96 + Math.max(0, shAbductDeg - 60) / 38],
+        ['pectorals', isTuck ? 1.08 : 1.42],
+        ['deltoids', (isTuck ? 1.24 : 0.96) + Math.max(0, shAbductDeg - 60) / 38],
         ['rotator_cuff', 0.24],
         ['lats', 0.16],
         ['serratus', 0.14],
@@ -2187,16 +2552,16 @@ function computeFrameLineOfPullAndTorque(
       const overFrac = clamp((180 - elbowFlexDeg) / 90, 0, 1);
       const scapUpRot = 0.55 + 0.45 * (1 - overFrac);
       splitJointTorque(effShoulderNm, 'shoulderNm', 3.4 * armScale, [
-        ['deltoids', lerp(1.02, 1.32, ohpGripNorm) * 1.35],
+        ['deltoids', lerp(1.02, 1.32, ohpGripNorm) * (hasLopFault('elbow_drop_press') ? 1.18 : 1.35)],
         ['pectorals', (0.34 + 0.36 * overFrac) * lerp(1.12, 0.82, ohpGripNorm)],
         ['trapezius', 0.46 * scapUpRot],
         ['serratus', 0.44 * scapUpRot],
-        ['rotator_cuff', 0.24],
+        ['rotator_cuff', hasLopFault('elbow_drop_press') ? 0.34 : 0.24],
       ]);
     } else if (exerciseId === 'pullup') {
       splitJointTorque(effShoulderNm, 'shoulderNm', 4.2 * armScale, [
-        ['lats', lerp(0.98, 1.32, pullGripNorm) * 1.28],
-        ['rhomboids', 0.5],
+        ['lats', lerp(0.98, 1.32, pullGripNorm) * (hasLopFault('chin_only_short_pull') ? 1.04 : 1.28)],
+        ['rhomboids', hasLopFault('chin_only_short_pull') ? 0.36 : 0.5],
         ['trapezius', 0.46],
         ['deltoids', 0.48],
         ['rotator_cuff', 0.26],
@@ -2217,14 +2582,14 @@ function computeFrameLineOfPullAndTorque(
   if (effElbowNm > 1e-3) {
     if (exerciseId === 'bench') {
       splitJointTorque(effElbowNm, 'elbowNm', 2.7 * armScale, [
-        ['triceps', 1.34],
+        ['triceps', hasLopFault('excessive_tuck') ? 1.48 : 1.34],
         ['forearms', 0.12],
         ['biceps', 0.06],
       ]);
     } else if (exerciseId === 'ohp') {
       splitJointTorque(effElbowNm, 'elbowNm', 2.7 * armScale, [
-        ['triceps', 1.32],
-        ['forearms', 0.11],
+        ['triceps', hasLopFault('elbow_drop_press') ? 1.44 : 1.32],
+        ['forearms', hasLopFault('elbow_drop_press') ? 0.18 : 0.11],
       ]);
     } else if (exerciseId === 'pullup') {
       splitJointTorque(effElbowNm, 'elbowNm', 3.1 * armScale, [
@@ -2488,7 +2853,8 @@ function integrateTrajectoryMuscleWork(
       ? clamp(settings.crunchAddedKg || 0, 0, 25)
       : clamp(settings.barbellLoadKg || 100, 20, 350);
   const sysForceN = (bwKg + extLoadKg) * 9.81;
-  const fault = settings.technicalFault;
+  const hasWorkFault = (id: Parameters<typeof hasTechnicalFault>[1]) =>
+    hasTechnicalFault(settings, id);
   const steps = Math.max(1, frames.length - 1);
 
   const rawById: Record<string, number> = {};
@@ -2658,7 +3024,7 @@ function integrateTrajectoryMuscleWork(
       }
     }
 
-    if (exerciseId === 'crunch' && fault === 'neck_pull' && dNeckRad > 1e-4) {
+    if (exerciseId === 'crunch' && hasWorkFault('neck_pull') && dNeckRad > 1e-4) {
       addWork('neck', Math.max(3, extLoadKg * 0.4 + 4.5) * 9.81 * 0.14 * dNeckRad, true);
     }
 

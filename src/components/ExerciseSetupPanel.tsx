@@ -1,8 +1,16 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, Layers, RotateCcw, ShieldCheck } from 'lucide-react';
 import {
+  FAULT_CATEGORY_LABELS,
+  FaultCategory,
+  getActiveFaults,
+  withAppliedTechnicalFaults,
+  withToggledTechnicalFault,
+} from '../biomechanics/biomechanicsRules';
+import {
   DEFAULT_SETTINGS,
   EXERCISE_FAULTS,
+  getGripConstraintInfo,
   gripWidthCmToPreset,
   presetToGripWidthCm,
 } from '../biomechanics/kinematics';
@@ -30,13 +38,14 @@ export function getGhostOptions(
   settings: ExerciseSettings,
   anthro: Anthropometrics
 ): GhostOption[] {
+  const activeFaults = getActiveFaults(settings);
   const faultBase: GhostOption[] =
-    settings.technicalFault !== 'none'
+    activeFaults.length > 0
       ? [
           {
             id: 'clean-form',
             label: 'Forma Corretta',
-            patch: { technicalFault: 'none' },
+            patch: { technicalFault: 'none', activeFaults: [] },
           },
         ]
       : [];
@@ -440,20 +449,31 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = React.memo(
             : 'Petto'
         }`;
 
+  const gripInfo = hasGrip ? getGripConstraintInfo(exerciseId, anthro, settings) : null;
+  const effectiveGripDisplayCm = gripInfo ? Math.round(gripInfo.effectiveCm) : gripCfg.value;
+
   const geometrySummary =
     exerciseId === 'pullup'
-      ? `+${settings.pullupAddedKg} kg · ${gripCfg.value} cm`
+      ? `+${settings.pullupAddedKg} kg · ${effectiveGripDisplayCm} cm`
       : exerciseId === 'crunch'
       ? `${(settings.crunchAddedKg ?? 0) > 0 ? `+${settings.crunchAddedKg} kg` : 'Libero'} · ${stanceCfg.value} cm`
-      : `${settings.barbellLoadKg} kg · ${gripCfg.value} cm`;
+      : `${settings.barbellLoadKg} kg · ${effectiveGripDisplayCm} cm`;
 
   const mobilitySummary =
     exerciseId === 'squat'
       ? `Cav. ${settings.ankleMobilityDeg}° · Col. ${settings.spineMobilityDeg ?? 45}°`
       : `Colonna ${settings.spineMobilityDeg ?? 45}°`;
 
-  const activeFaultObj = faultOptions.find((f) => f.id === settings.technicalFault);
-  const faultSummary = activeFaultObj ? activeFaultObj.shortLabel : 'Corretta';
+  const activeFaults = getActiveFaults(settings);
+  const activeFaultObjs = faultOptions.filter(
+    (f) => f.id !== 'none' && activeFaults.includes(f.id)
+  );
+  const faultSummary =
+    activeFaultObjs.length === 0
+      ? 'Corretta'
+      : activeFaultObjs.length === 1
+      ? activeFaultObjs[0].shortLabel
+      : `${activeFaultObjs.length} errori`;
   const activeGhostObj = ghostOptions.find((g) => g.id === activeGhostId);
   const ghostSummary = activeGhostObj ? `vs ${activeGhostObj.label}` : 'Disattivo';
 
@@ -829,19 +849,35 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = React.memo(
           />
         )}
 
-        {hasGrip && (
-          <PrecisionSlider
-            id="grip-width-slider"
-            label={gripCfg.label}
-            valueLabel={`${gripCfg.value} cm`}
-            min={gripCfg.min}
-            max={gripCfg.max}
-            step={2}
-            value={gripCfg.value}
-            minCaption={`${gripCfg.min} cm`}
-            maxCaption={`${gripCfg.max} cm`}
-            onChange={gripCfg.onChange}
-          />
+        {hasGrip && gripInfo && (
+          <div className="flex flex-col gap-1">
+            <PrecisionSlider
+              id="grip-width-slider"
+              label={gripCfg.label}
+              valueLabel={
+                gripInfo.wasConstrained
+                  ? `${Math.round(gripInfo.effectiveCm)} cm (eff.)`
+                  : `${gripCfg.value} cm`
+              }
+              valueTone={gripInfo.wasConstrained ? 'text-amber-700' : 'text-slate-900'}
+              min={gripCfg.min}
+              max={gripCfg.max}
+              step={2}
+              value={gripCfg.value}
+              minCaption={`${gripCfg.min} cm`}
+              maxCaption={`${gripCfg.max} cm`}
+              onChange={gripCfg.onChange}
+            />
+            <p
+              className={`text-[11px] leading-snug ${
+                gripInfo.wasConstrained ? 'text-amber-700' : 'text-slate-500'
+              }`}
+            >
+              {gripInfo.wasConstrained && gripInfo.reason
+                ? `Richiesta ${Math.round(gripInfo.requestedCm)} cm → ${gripInfo.reason}.`
+                : gripInfo.alignmentHint}
+            </p>
+          </div>
         )}
 
         {hasFeet && (
@@ -1019,48 +1055,90 @@ export const ExerciseSetupPanel: React.FC<ExerciseSetupPanelProps> = React.memo(
         />
       </SetupAccordion>
 
-      {/* Group 3: Technical Fault Simulator */}
+      {/* Group 3: Technical Fault Simulator (Combinable by Pattern) */}
       <SetupAccordion
         title={
           <>
-            {settings.technicalFault === 'none' ? (
+            {activeFaults.length === 0 ? (
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
             ) : (
               <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" aria-hidden="true" />
             )}
-            <span>Simulatore Errore Tecnico</span>
+            <span>Simulatore Errori (Combinabili)</span>
           </>
         }
         summary={faultSummary}
         expanded={openGroups.fault}
         onToggle={() => toggleGroup('fault')}
       >
-        <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
-          {faultOptions.map((opt) => {
-            const isActive = settings.technicalFault === opt.id;
-            const isFault = opt.id !== 'none';
+        <div className="flex flex-col gap-2.5">
+          {(() => {
+            const resetOpt = faultOptions.find((o) => o.id === 'none');
+            const categoryOrder: FaultCategory[] = ['limbs', 'spine', 'balance', 'rom'];
+            const renderFaultBtn = (opt: (typeof faultOptions)[number], isReset: boolean) => {
+              const isActive = isReset
+                ? activeFaults.length === 0
+                : activeFaults.includes(opt.id);
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    const nextSettings = isReset
+                      ? withAppliedTechnicalFaults(settings, [])
+                      : withToggledTechnicalFault(settings, opt.id);
+                    onSettingsChange(nextSettings);
+                    if (
+                      getActiveFaults(nextSettings).length === 0 &&
+                      activeGhostId === 'clean-form'
+                    ) {
+                      onSelectGhost('none');
+                    }
+                  }}
+                  className={`py-1.5 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap truncate ${
+                    isReset ? 'w-full' : ''
+                  } ${
+                    isActive
+                      ? isReset
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-red-600 text-white border-red-600'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.shortLabel}
+                </button>
+              );
+            };
             return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => {
-                  onSettingsChange({ ...settings, technicalFault: opt.id });
-                  if (opt.id === 'none' && activeGhostId === 'clean-form') {
-                    onSelectGhost('none');
-                  }
-                }}
-                className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap truncate ${
-                  isActive
-                    ? isFault
-                      ? 'bg-red-600 text-white shadow-xs'
-                      : 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {opt.shortLabel}
-              </button>
+              <>
+                {resetOpt && renderFaultBtn(resetOpt, true)}
+                {categoryOrder.map((cat) => {
+                  const catOpts = faultOptions.filter((o) => o.id !== 'none' && o.category === cat);
+                  if (catOpts.length === 0) return null;
+                  return (
+                    <div key={cat} className="flex flex-col gap-1">
+                      <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {FAULT_CATEGORY_LABELS[cat]}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {catOpts.map((opt) => renderFaultBtn(opt, false))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
             );
-          })}
+          })()}
+          {activeFaultObjs.length > 0 && (
+            <div className="text-[11px] text-slate-600 bg-red-50/60 border border-red-200/80 rounded-md px-2.5 py-2 space-y-1">
+              {activeFaultObjs.map((f) => (
+                <p key={f.id}>
+                  <span className="font-semibold text-red-900">{f.shortLabel}:</span>{' '}
+                  {f.mechanicalNote}
+                </p>
+              ))}
+            </div>
+          )}
         </div>
       </SetupAccordion>
 

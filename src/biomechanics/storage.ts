@@ -1,13 +1,14 @@
+import { PATTERN_FAULT_CATALOG, withAppliedTechnicalFaults } from './biomechanicsRules';
 import {
   ALL_EXERCISES,
   DEFAULT_ANTHROPOMETRICS,
   DEFAULT_SETTINGS,
 } from './kinematics';
-import { Anthropometrics, ExerciseId, ExerciseSettings } from './types';
+import { Anthropometrics, ExerciseId, ExerciseSettings, TechnicalFaultId } from './types';
 
 const STORAGE_KEY = 'kinemetria:user-state:v1';
 
-export type PersistedInspectorTab = 'setup' | 'anthro';
+export type PersistedInspectorTab = 'setup' | 'coach' | 'anthro';
 
 export interface PersistedAppState {
   anthro: Anthropometrics;
@@ -18,6 +19,9 @@ export interface PersistedAppState {
 }
 
 const VALID_EXERCISES = new Set<ExerciseId>(ALL_EXERCISES.map((ex) => ex.id));
+const VALID_FAULTS = new Set<TechnicalFaultId>(
+  PATTERN_FAULT_CATALOG.map((f) => f.id)
+);
 
 const DEFAULT_GHOSTS: Record<ExerciseId, string> = {
   squat: 'none',
@@ -65,7 +69,23 @@ function mergeSettings(raw: unknown): ExerciseSettings {
       (merged[key] as string) = val;
     }
   }
-  return merged;
+
+  const rawFaults: TechnicalFaultId[] = [];
+  if (Array.isArray(r.activeFaults)) {
+    for (const item of r.activeFaults) {
+      if (typeof item === 'string' && VALID_FAULTS.has(item as TechnicalFaultId)) {
+        rawFaults.push(item as TechnicalFaultId);
+      }
+    }
+  }
+  if (
+    rawFaults.length === 0 &&
+    typeof merged.technicalFault === 'string' &&
+    merged.technicalFault !== 'none'
+  ) {
+    rawFaults.push(merged.technicalFault);
+  }
+  return withAppliedTechnicalFaults(merged, rawFaults);
 }
 
 export function loadPersistedAppState(): PersistedAppState {
@@ -91,7 +111,11 @@ export function loadPersistedAppState(): PersistedAppState {
         : 'squat';
 
     const inspectorTab: PersistedInspectorTab =
-      parsed.inspectorTab === 'anthro' ? 'anthro' : 'setup';
+      parsed.inspectorTab === 'anthro'
+        ? 'anthro'
+        : parsed.inspectorTab === 'coach'
+        ? 'coach'
+        : 'setup';
 
     const ghostIdByExercise: Record<ExerciseId, string> = { ...DEFAULT_GHOSTS };
     if (parsed.ghostIdByExercise && typeof parsed.ghostIdByExercise === 'object') {

@@ -1,4 +1,13 @@
 import {
+  EXERCISE_BIOMECHANICS_RULES,
+  getActiveFaults,
+  getForearmEffectiveCm,
+  hasTechnicalFault,
+  solveVerticalPullArm3D,
+  validateLimbAlignment,
+  validatePressForearmAlignment,
+} from './biomechanicsRules';
+import {
   BAR_RADIUS_CM,
   angleDegBetweenPoints,
   computeBilateralCompensation,
@@ -21,6 +30,7 @@ import {
   solveBenchArm3D,
   solveCrunchArm3D,
   solveExerciseFrame,
+  solveOhpArm3D,
   solveTwoLinkIK,
 } from './kinematics';
 import {
@@ -247,7 +257,7 @@ function pushHeadClearOfBar(
   neckLen: number,
   heightCm: number,
   fallbackDir: Point2D,
-  barRadiusCm = BAR_RADIUS_CM
+  barRadiusCm: number = BAR_RADIUS_CM
 ): Point2D {
   let out = clampToCircle(shoulder, headIn, neckLen);
   const hScale = clamp((heightCm || 176) / 168, 0.88, 1.2);
@@ -630,7 +640,7 @@ function solveExerciseArm(
 ): { x: number; y: number; z: number; elbowDeg: number } {
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const handHalf = getConstrainedGripHalfCm(exerciseId, anthro, settings);
-  const forearmEff = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
+  const forearmEff = getForearmEffectiveCm(exerciseId, anthro.forearmCm);
 
   if (customElbowZCm !== undefined) {
     const poleX =
@@ -658,7 +668,14 @@ function solveExerciseArm(
   }
 
   if (exerciseId === 'squat') {
-    return solveArm3D(
+    const squatGripRatio = (handHalf * 2) / Math.max(32, anthro.shoulderWidthCm || 42);
+    const squatGripNorm = clamp((squatGripRatio - 1.35) / 0.6, 0, 1);
+    const squatMobStiffExtra = clamp((162 - (settings.shoulderMobilityDeg ?? 180)) * 0.14, 0, 3.8);
+    const targetSquatElbowZ = Math.max(
+      shoulderHalf + 1.8,
+      handHalf + lerp(0.8, 3.2, squatGripNorm) + squatMobStiffExtra
+    );
+    return solveArm3DWithTargetZ(
       shoulder.x,
       shoulder.y,
       shoulderHalf,
@@ -667,9 +684,9 @@ function solveExerciseArm(
       handHalf,
       anthro.upperArmCm,
       anthro.forearmCm,
-      -0.55 - 0.15 * Math.sin(0.42),
+      -0.58 - 0.16 * Math.sin(0.42),
       -1.0,
-      0.42
+      targetSquatElbowZ
     );
   }
   if (exerciseId === 'deadlift') {
@@ -687,6 +704,7 @@ function solveExerciseArm(
       0.35
     );
   }
+  const activeFaults = getActiveFaults(settings);
   if (exerciseId === 'bench') {
     return solveBenchArm3D(
       shoulder.x,
@@ -698,11 +716,11 @@ function solveExerciseArm(
       anthro.upperArmCm,
       anthro.forearmCm,
       depthFactor,
-      settings.technicalFault
+      activeFaults
     );
   }
   if (exerciseId === 'ohp') {
-    return solveArm3D(
+    return solveOhpArm3D(
       shoulder.x,
       shoulder.y,
       shoulderHalf,
@@ -711,9 +729,8 @@ function solveExerciseArm(
       handHalf,
       anthro.upperArmCm,
       anthro.forearmCm,
-      lerp(0.55, 0.22, depthFactor),
-      lerp(-0.9, -0.35, depthFactor),
-      lerp(0.24, 0.45, depthFactor)
+      depthFactor,
+      activeFaults
     );
   }
   if (exerciseId === 'crunch') {
@@ -732,26 +749,20 @@ function solveExerciseArm(
     );
   }
 
-  // Pull-up: vertical forearms beneath hands
-  const gripNorm = clamp((handHalf * 2 - 36) / 48, 0, 1);
-  const pullGuess = clamp((shoulder.y - (260 - (anthro.upperArmCm + anthro.forearmCm))) / 50, 0, 1);
-  const targetPullElbowZ = Math.max(
-    shoulderHalf + 2.5 * pullGuess,
-    handHalf + lerp(3.5, -1.0, gripNorm) * Math.min(1, pullGuess * 1.4)
-  );
-  return solveArm3DWithTargetZ(
-    shoulder.x,
-    shoulder.y,
-    shoulderHalf,
-    wrist.x,
-    wrist.y,
-    handHalf,
-    anthro.upperArmCm,
-    anthro.forearmCm,
-    0.38,
-    -1.0,
-    targetPullElbowZ
-  );
+  // Pull-up & future vertical pull (Lat Machine): shared scapular-plane vertical-pull solver
+  const pullGuess = clamp((shoulder.y - (260 - (anthro.upperArmCm + forearmEff))) / 50, 0, 1);
+  return solveVerticalPullArm3D({
+    shoulderX: shoulder.x,
+    shoulderY: shoulder.y,
+    shoulderZ: shoulderHalf,
+    wristX: wrist.x,
+    wristY: wrist.y,
+    wristZ: handHalf,
+    upperArmCm: anthro.upperArmCm,
+    forearmEffCm: forearmEff,
+    pullFactor: pullGuess,
+    fault: activeFaults,
+  });
 }
 
 function solveCustomElbowPoint(
@@ -768,7 +779,7 @@ function solveCustomElbowPoint(
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const handHalf = getConstrainedGripHalfCm(exerciseId, anthro, settings);
   const L1 = anthro.upperArmCm;
-  const L2 = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
+  const L2 = getForearmEffectiveCm(exerciseId, anthro.forearmCm);
 
   const dx = wrist.x - shoulder.x;
   const dy = wrist.y - shoulder.y;
@@ -1004,7 +1015,7 @@ function buildInteractiveTelemetry(
   if (exerciseId === 'crunch') {
     const spineMobCrunch = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
     const situpBlendCrunch =
-      settings.technicalFault === 'hip_flexor_situp'
+      hasTechnicalFault(settings, 'hip_flexor_situp')
         ? 1
         : clamp((torsoLeanDeg - (spineMobCrunch * 0.68 + 2)) / 14, 0, 1);
     const curlFlexCrunch = clamp(torsoLeanDeg * 1.56, 0, spineMobCrunch);
@@ -1159,6 +1170,17 @@ function buildInteractiveTelemetry(
 
     const armShoulderMassKg = 0.072 * bwKg;
     const armElbowMassKg = 0.025 * bwKg;
+    const benchAlign = validatePressForearmAlignment(
+      'bench',
+      elbow,
+      wrist,
+      elbowZCm,
+      handHalf,
+      getActiveFaults(settings)
+    );
+    const benchStackMult = benchAlign.isOutOfPressLine
+      ? 1 + clamp(0.14 + benchAlign.parasiticElbowFactor * 0.28, 0.14, 0.42)
+      : 1;
     torques = [
       {
         id: 'shoulder',
@@ -1170,7 +1192,8 @@ function buildInteractiveTelemetry(
       {
         id: 'elbow',
         label: 'Gomito (Tricipiti)',
-        torqueNm: ((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100,
+        torqueNm:
+          (((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100) * benchStackMult,
         momentArmCm: elbowMomentArmCm,
         color: '#2563EB',
       },
@@ -1182,12 +1205,23 @@ function buildInteractiveTelemetry(
     ];
     shoulderMomentArmCm = Math.hypot(Math.abs(barPosition.x - shoulder.x), lateralDelta * 0.25);
     elbowMomentArmCm =
-      Math.abs(barPosition.x - elbow.x) * 0.65 +
-      (anthro.forearmCm * 0.16 + lateralDelta * 0.2) *
+      Math.hypot(Math.abs(barPosition.x - elbow.x), Math.abs(handHalf - elbowZCm) * 0.55) * 0.72 +
+      (anthro.forearmCm * 0.14 + lateralDelta * 0.18) *
         Math.sin(clamp(180 - elbowDegMeasured, 0, 150) * DEG_TO_RAD);
 
     const armShoulderMassKg = 0.072 * bwKg;
     const armElbowMassKg = 0.025 * bwKg;
+    const ohpAlign = validatePressForearmAlignment(
+      'ohp',
+      elbow,
+      wrist,
+      elbowZCm,
+      handHalf,
+      getActiveFaults(settings)
+    );
+    const ohpStackMult = ohpAlign.isOutOfPressLine
+      ? 1 + clamp(0.14 + ohpAlign.parasiticElbowFactor * 0.28, 0.14, 0.42)
+      : 1;
     torques = [
       {
         id: 'shoulder',
@@ -1199,7 +1233,7 @@ function buildInteractiveTelemetry(
       {
         id: 'elbow',
         label: 'Gomito (Tricipiti)',
-        torqueNm: ((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100,
+        torqueNm: (((barLoadKg + armElbowMassKg) * 9.81 * elbowMomentArmCm) / 100) * ohpStackMult,
         momentArmCm: elbowMomentArmCm,
         color: '#2563EB',
       },
@@ -1207,7 +1241,8 @@ function buildInteractiveTelemetry(
   } else if (exerciseId === 'crunch') {
     const spineMobDeg = clamp(settings.spineMobilityDeg ?? 45, 20, 65);
     const addedKg = clamp(settings.crunchAddedKg ?? 0, 0, 25);
-    const isSitup = settings.technicalFault === 'hip_flexor_situp' || torsoLeanDeg > spineMobDeg * 0.72 + 4;
+    const isSitup =
+      hasTechnicalFault(settings, 'hip_flexor_situp') || torsoLeanDeg > spineMobDeg * 0.72 + 4;
     const estSpineFlexDeg = isSitup
       ? clamp(torsoLeanDeg * 0.22, 0, 12)
       : clamp(torsoLeanDeg * 1.56, 0, spineMobDeg);
@@ -1290,6 +1325,18 @@ function buildInteractiveTelemetry(
       Math.hypot(Math.abs(wrist.x - elbow.x), Math.abs(handHalf - elbowZCm) * 0.5) +
       anthro.forearmCm * 0.14 * Math.sin(clamp(180 - elbowDegMeasured, 0, 160) * DEG_TO_RAD);
 
+    const pullAlign = validateLimbAlignment(
+      'pullup',
+      elbow,
+      wrist,
+      elbowZCm,
+      handHalf,
+      getActiveFaults(settings)
+    );
+    const pullStackMult = pullAlign.isOutOfPullLine
+      ? 1 + clamp(0.12 + pullAlign.parasiticElbowFactor * 0.24, 0.12, 0.36)
+      : 1;
+
     torques = [
       {
         id: 'shoulder',
@@ -1301,7 +1348,7 @@ function buildInteractiveTelemetry(
       {
         id: 'elbow',
         label: 'Gomito (Flessori)',
-        torqueNm: (liftedMassKg * 9.81 * elbowMomentArmCm) / 100,
+        torqueNm: ((liftedMassKg * 9.81 * elbowMomentArmCm) / 100) * pullStackMult,
         momentArmCm: elbowMomentArmCm,
         color: '#2563EB',
       },
@@ -1356,7 +1403,7 @@ function buildInteractiveTelemetry(
   } else if (exerciseId === 'crunch') {
     const situpThresholdDeg = spineMobDeg * 0.68 + 2;
     const situpBlend =
-      settings.technicalFault === 'hip_flexor_situp'
+      hasTechnicalFault(settings, 'hip_flexor_situp')
         ? 1
         : clamp((torsoLeanDeg - situpThresholdDeg) / 14, 0, 1);
     const curlFlexDeg = clamp(torsoLeanDeg * 1.56, 0, spineMobDeg);
@@ -1403,6 +1450,14 @@ function buildInteractiveTelemetry(
     spineFlexionDeg = clamp(lumbarCurveOffsetCm * 2.1 + thoracicCurveOffsetCm * 1.4, -24, 28);
   }
 
+  const pressAlignment = validatePressForearmAlignment(
+    exerciseId,
+    elbow,
+    wrist,
+    elbowZCm,
+    handHalf,
+    getActiveFaults(settings)
+  );
   let jointStress: JointStressAlert | null = null;
   if (exerciseId === 'crunch') {
     const upperTanDeg = torsoLeanDeg + spineFlexionDeg * 0.45;
@@ -1466,6 +1521,16 @@ function buildInteractiveTelemetry(
       stressDeltaLabel: `Bridge +${benchHipLift.toFixed(1)} cm`,
       note: 'Spalle ancorate ma bacino sollevato dal cuscino: gli erettori spinali lavorano in iperestensione a ponte. Riappoggia i glutei per una spinta valida.',
     };
+  } else if (exerciseId === 'bench' && head.y > shoulder.y + 1.8) {
+    jointStress = {
+      jointLabel: 'Cervicale C3–C7',
+      faultLabel: 'Testa Sollevata dalla Panca',
+      level: 'caution',
+      stressDeltaLabel: 'Tensione Cervicale',
+      note: 'Capo staccato dal cuscino: riduce il leg drive e sovraccarica i flessori del collo. Mantieni occipite e scapole a contatto con la panca.',
+    };
+  } else if (pressAlignment.stressAlert) {
+    jointStress = pressAlignment.stressAlert;
   } else if (
     exerciseId === 'squat' &&
     (Math.abs(settings.ankleAsymmetryDeg ?? 0) >= 4 || ankleDeficit)
@@ -1613,7 +1678,7 @@ export function refreshInteractivePoseMetrics(
       anthro,
       legs.stanceHalf * 2,
       settings.footAngleDeg,
-      settings.technicalFault === 'knee_valgus',
+      hasTechnicalFault(settings, 'knee_valgus'),
       false
     );
     const curHipDeg = angleDegBetweenPoints(joints.hip, joints.knee, joints.shoulder);
@@ -1680,7 +1745,7 @@ export function refreshInteractivePoseMetrics(
   // Clamp wrist/shoulder to exact sagittal 3D arm reach when grip width or anthropometry changes
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const handHalf = getConstrainedGripHalfCm(exerciseId, anthro, settings);
-  const forearmEff = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
+  const forearmEff = getForearmEffectiveCm(exerciseId, anthro.forearmCm);
   const { minReachSag, maxReachSag } = getArmReachBoundsSag(
     anthro.upperArmCm,
     forearmEff,
@@ -1763,7 +1828,7 @@ export function solveInteractiveDrag(
 
   const shoulderHalf = anthro.shoulderWidthCm / 2;
   const handHalf = getConstrainedGripHalfCm(exerciseId, anthro, settings);
-  const forearmEff = exerciseId === 'bench' ? anthro.forearmCm + 3.0 : anthro.forearmCm;
+  const forearmEff = getForearmEffectiveCm(exerciseId, anthro.forearmCm);
   const { minReachSag, maxReachSag } = getArmReachBoundsSag(
     anthro.upperArmCm,
     forearmEff,
@@ -1783,7 +1848,12 @@ export function solveInteractiveDrag(
   let footHeel = prevJoints.footHeel ? { ...prevJoints.footHeel } : undefined;
   let footToe = prevJoints.footToe ? { ...prevJoints.footToe } : undefined;
 
-  let customElbowZCm = currentPose?.customElbowZCm;
+  // On pressing lifts, dragging bar/wrist/torso automatically restores vertical forearm alignment
+  // unless the user is explicitly dragging the elbow to inspect out-of-line mechanics.
+  let customElbowZCm =
+    EXERCISE_BIOMECHANICS_RULES[exerciseId].isPressPattern && jointId !== 'elbow'
+      ? undefined
+      : currentPose?.customElbowZCm;
   let manualLegsLock = currentPose?.manualLegsLock ?? false;
   let measuredElbowDeg = baseFrame.metrics.elbowAngleDeg ?? 160;
   let solvedElbowZ =
@@ -1966,7 +2036,7 @@ export function solveInteractiveDrag(
       anthro,
       legs.stanceHalf * 2,
       settings.footAngleDeg,
-      settings.technicalFault === 'knee_valgus',
+      hasTechnicalFault(settings, 'knee_valgus'),
       false
     );
 
@@ -3215,37 +3285,28 @@ export function solveInteractiveDrag(
     };
 
     const solvePullupElbowNow = () => {
-      const gripNorm = clamp((handHalf * 2 - 36) / 48, 0, 1);
       const pullGuess = clamp(
-        (shoulder.y - (260 - (anthro.upperArmCm + anthro.forearmCm))) / 50,
+        (shoulder.y - (260 - (anthro.upperArmCm + forearmEff))) / 50,
         0,
         1
       );
-      const targetPullElbowZ =
-        customElbowZCm ??
-        Math.max(
-          shoulderHalf + 2.5 * pullGuess,
-          handHalf + lerp(3.5, -1.0, gripNorm) * Math.min(1, pullGuess * 1.4)
-        );
-      // Use smooth forward-downward elbow pole blended with previous elbow to prevent 40 cm flips near the bar
-      const prevElX = elbow.x - (shoulder.x + wrist.x) * 0.5;
-      const prevElY = elbow.y - (shoulder.y + wrist.y) * 0.5;
-      const prevLen = Math.hypot(prevElX, prevElY);
-      const poleX = prevLen > 2 ? lerp(0.38, prevElX / prevLen, 0.35) : 0.38;
-      const poleY = prevLen > 2 ? lerp(-1.0, Math.min(-0.25, prevElY / prevLen), 0.35) : -1.0;
-      const armSolved = solveArm3DWithTargetZ(
-        shoulder.x,
-        shoulder.y,
-        shoulderHalf,
-        wrist.x,
-        wrist.y,
-        handHalf,
-        anthro.upperArmCm,
-        anthro.forearmCm,
-        poleX,
-        poleY,
-        targetPullElbowZ
-      );
+      const armSolved = solveVerticalPullArm3D({
+        shoulderX: shoulder.x,
+        shoulderY: shoulder.y,
+        shoulderZ: shoulderHalf,
+        wristX: wrist.x,
+        wristY: wrist.y,
+        wristZ: handHalf,
+        upperArmCm: anthro.upperArmCm,
+        forearmEffCm: forearmEff,
+        pullFactor: pullGuess,
+        fault: getActiveFaults(settings),
+        customElbowZCm,
+        prevElbowOffset: {
+          x: elbow.x - (shoulder.x + wrist.x) * 0.5,
+          y: elbow.y - (shoulder.y + wrist.y) * 0.5,
+        },
+      });
       elbow = { x: armSolved.x, y: armSolved.y };
       measuredElbowDeg = armSolved.elbowDeg;
       solvedElbowZ = armSolved.z;
@@ -3482,7 +3543,7 @@ export function solveInteractiveDrag(
       const chordElevRad = Math.atan2(sh.y - hp.y, Math.max(1e-3, sh.x - hp.x));
       const chordElevDeg = chordElevRad * RAD_TO_DEG;
       const situpBlend =
-        settings.technicalFault === 'hip_flexor_situp'
+        hasTechnicalFault(settings, 'hip_flexor_situp')
           ? 1
           : clamp((chordElevDeg - (spineMobDeg * 0.68 + 2)) / 14, 0, 1);
       const curlFlexRad = clamp(chordElevRad * 1.56, 0, spineMobDeg * DEG_TO_RAD);
@@ -3498,7 +3559,8 @@ export function solveInteractiveDrag(
       const antX = -tanY;
       const antY = tanX;
 
-      const headAngleRad = upperTanRad + (settings.technicalFault === 'neck_pull' ? 0.48 : 0.14);
+      const headAngleRad =
+        upperTanRad + (hasTechnicalFault(settings, 'neck_pull') ? 0.48 : 0.14);
       head = {
         x: sh.x + 15.2 * Math.cos(headAngleRad),
         y: Math.max(matTopY + 9.0, sh.y + 15.2 * Math.sin(headAngleRad)),
@@ -3637,7 +3699,7 @@ export function solveInteractiveDrag(
             anthro.heightCm,
             addedKg,
             matTopY,
-            settings.technicalFault === 'neck_pull'
+            hasTechnicalFault(settings, 'neck_pull')
           );
         } else if (armPos === 'overhead') {
           const extReach = Math.min(maxReachSag * 0.91, (anthro.upperArmCm + anthro.forearmCm) * 0.88);
